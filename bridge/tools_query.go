@@ -13,14 +13,14 @@ func registerQueryTools(s *server.MCPServer, state *GameState) {
 	// get_status
 	s.AddTool(
 		mcp.NewTool("get_status",
-			mcp.WithDescription("Get the current proxy connection status, player name, and whether the realm is connected"),
+			mcp.WithDescription("Get the current proxy connection status, player name, and whether the server is connected"),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			name, _ := state.Identity()
 			result := map[string]any{
-				"status":          state.Status(),
-				"player_name":     name,
-				"realm_connected": state.Status() == StatusConnected,
+				"status":           state.Status(),
+				"player_name":      name,
+				"server_connected": state.Status() == StatusConnected,
 			}
 			return jsonResult(result)
 		},
@@ -42,7 +42,7 @@ func registerQueryTools(s *server.MCPServer, state *GameState) {
 				"z":         z,
 				"pitch":     pitch,
 				"yaw":       yaw,
-				"dimension": dimensionName(dim),
+				"dimension": dim,
 			}
 			return jsonResult(result)
 		},
@@ -65,7 +65,7 @@ func registerQueryTools(s *server.MCPServer, state *GameState) {
 	// get_players
 	s.AddTool(
 		mcp.NewTool("get_players",
-			mcp.WithDescription("Get the list of players currently online in the Realm"),
+			mcp.WithDescription("Get the list of players currently online on the server"),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			if err := requireConnected(state); err != nil {
@@ -79,7 +79,7 @@ func registerQueryTools(s *server.MCPServer, state *GameState) {
 	// get_chat_history
 	s.AddTool(
 		mcp.NewTool("get_chat_history",
-			mcp.WithDescription("Get recent chat messages from the Realm. Returns up to the last 100 messages."),
+			mcp.WithDescription("Get recent chat messages from the server. Returns up to the last 100 messages."),
 			mcp.WithNumber("count",
 				mcp.Description("Number of recent messages to return (default 20, max 100)"),
 			),
@@ -113,9 +113,9 @@ func registerQueryTools(s *server.MCPServer, state *GameState) {
 				"game_mode":  gameModeName(gameMode),
 				"health":     health,
 				"spawn_pos": map[string]int{
-					"x": int(spawnPos.X()),
-					"y": int(spawnPos.Y()),
-					"z": int(spawnPos.Z()),
+					"x": int(spawnPos[0]),
+					"y": int(spawnPos[1]),
+					"z": int(spawnPos[2]),
 				},
 			}
 			return jsonResult(result)
@@ -125,7 +125,7 @@ func registerQueryTools(s *server.MCPServer, state *GameState) {
 
 func requireConnected(state *GameState) error {
 	if state.Status() != StatusConnected {
-		return fmt.Errorf("not connected to realm (status: %s)", state.Status())
+		return fmt.Errorf("not connected to server (status: %s)", state.Status())
 	}
 	return nil
 }
@@ -136,19 +136,6 @@ func jsonResult(v any) (*mcp.CallToolResult, error) {
 		return nil, err
 	}
 	return mcp.NewToolResultText(string(data)), nil
-}
-
-func dimensionName(dim int32) string {
-	switch dim {
-	case 0:
-		return "overworld"
-	case 1:
-		return "nether"
-	case 2:
-		return "the_end"
-	default:
-		return fmt.Sprintf("unknown(%d)", dim)
-	}
 }
 
 func gameModeName(mode int32) string {

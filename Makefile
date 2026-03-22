@@ -1,23 +1,19 @@
-.PHONY: auth mcp pack test
+.PHONY: build test mcp clean
 
-# Authenticate with Xbox Live (run once, opens browser)
-auth: bridge/bridge
-	bridge/bridge -auth
+# Build the proxy binary
+build: bridge/bridge
 
 # Start MCP server (normally started by Claude Code via .mcp.json)
 mcp: bridge/bridge
 	bridge/bridge
 
-# Build .mcpack for Realm import
-pack: pack-builder/pack-builder
-	pack-builder/pack-builder
-
-# Run behavior pack tests
+# Run all tests with race detection
 test:
-	npx vitest run
+	cd bridge && GOTOOLCHAIN=local go test -race ./...
 
-bridge/bridge: bridge/*.go
-	cd bridge && go build -o bridge .
+# Clean build artifacts
+clean:
+	rm -f bridge/bridge
 
-pack-builder/pack-builder: pack-builder/*.go
-	cd pack-builder && go build -o pack-builder .
+bridge/bridge: bridge/*.go bridge/protocol/*.go
+	cd bridge && GOTOOLCHAIN=local go build -o bridge .

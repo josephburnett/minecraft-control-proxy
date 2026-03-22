@@ -5,40 +5,45 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-gl/mathgl/mgl32"
-	"github.com/sandertv/gophertunnel/minecraft"
-	"github.com/sandertv/gophertunnel/minecraft/protocol"
+	"github.com/google/uuid"
 )
 
 const (
 	StatusStarting         = "starting"
 	StatusWaitingForClient = "waiting_for_client"
-	StatusConnectingToRealm = "connecting_to_realm"
+	StatusConnectingToServer = "connecting_to_server"
 	StatusConnected        = "connected"
 	StatusDisconnected     = "disconnected"
 )
 
 const maxChatHistory = 100
 
+// PacketSender abstracts sending packets to the backend server.
+type PacketSender interface {
+	SendChat(message string) error
+	SendCommand(command string) error
+	Close() error
+}
+
 // ChatMessage represents a single chat message with metadata.
 type ChatMessage struct {
-	Time      time.Time `json:"time"`
-	Source    string    `json:"source"`
-	Message   string    `json:"message"`
-	Type      string    `json:"type"` // "incoming" or "outgoing"
+	Time    time.Time `json:"time"`
+	Source  string    `json:"source"`
+	Message string    `json:"message"`
+	Type    string    `json:"type"` // "incoming" or "outgoing"
 }
 
 // PlayerInfo represents an online player.
 type PlayerInfo struct {
-	Username string `json:"username"`
-	XUID     string `json:"xuid"`
+	Username string    `json:"username"`
+	UUID     uuid.UUID `json:"uuid"`
 }
 
 // EntityInfo represents a tracked nearby entity.
 type EntityInfo struct {
-	RuntimeID uint64    `json:"runtime_id"`
-	Type      string    `json:"type"` // entity identifier or player name
-	Position  mgl32.Vec3 `json:"position"`
+	EntityID int32      `json:"entity_id"`
+	Type     string     `json:"type"`
+	Position [3]float64 `json:"position"`
 }
 
 // InventorySlot represents a single inventory slot.
@@ -48,68 +53,74 @@ type InventorySlot struct {
 	Count int    `json:"count"`
 }
 
+// ItemSlot represents a Java Edition item in a container slot.
+type ItemSlot struct {
+	Present bool
+	ItemID  int32
+	Count   int32
+	Name    string
+}
+
 // GameState holds the thread-safe cached game state updated from intercepted packets.
 type GameState struct {
 	mu sync.RWMutex
 
 	status string
 
-	// Connections (set during proxy connect, cleared on disconnect)
-	serverConn *minecraft.Conn
-	clientConn *minecraft.Conn
+	// Packet sender (set during proxy connect, cleared on disconnect)
+	sender PacketSender
 
 	// Player identity (set on connect)
 	displayName string
-	xuid        string
-	entityID    uint64 // our entity runtime ID
+	playerUUID  uuid.UUID
+	entityID    int32
 
-	// Position and rotation
-	posX, posY, posZ float32
+	// Position and rotation (Java uses float64 for position, float32 for rotation)
+	posX, posY, posZ float64
 	pitch, yaw       float32
-	dimension        int32
+	dimension        string
 
 	// Inventory: map of window ID -> slots
-	inventory map[byte][]protocol.ItemInstance
+	inventory map[byte][]ItemSlot
 
 	// Chat history (ring buffer)
 	chatHistory []ChatMessage
 
 	// Online players
-	players map[string]PlayerInfo // keyed by XUID
+	players map[uuid.UUID]PlayerInfo
 
 	// World info
 	worldName string
 	worldTime int64
 	gameMode  int32
-	spawnPos  protocol.BlockPos
+	spawnPos  [3]int32
 
 	// Player attributes
 	health     float32
+	food       int32
+	saturation float32
 	attributes map[string]float32
 
-	// Nearby entities
-	entities map[uint64]EntityInfo
+	// Nearby entities (keyed by entity ID)
+	entities map[int32]EntityInfo
 
-	// Item registry from StartGame (for resolving network IDs to names)
-	itemRegistry map[int32]string // network ID -> item name
+	// Item registry from Configuration state (registry ID -> item name)
+	itemRegistry map[int32]string
 
-	// Verbose packet logging toggle
-	verbosePacketLog bool
-
-	// Block registry: block runtime ID -> name, learned from observation
-	blockRegistry map[uint32]string
+	// Entity type registry from Configuration state (registry ID -> entity type name)
+	entityTypeRegistry map[int32]string
 }
 
 // NewGameState creates a new GameState with initial status.
 func NewGameState() *GameState {
 	return &GameState{
-		status:        StatusStarting,
-		inventory:     make(map[byte][]protocol.ItemInstance),
-		players:       make(map[string]PlayerInfo),
-		attributes:    make(map[string]float32),
-		entities:      make(map[uint64]EntityInfo),
-		itemRegistry:  make(map[int32]string),
-		blockRegistry: make(map[uint32]string),
+		status:             StatusStarting,
+		inventory:          make(map[byte][]ItemSlot),
+		players:            make(map[uuid.UUID]PlayerInfo),
+		attributes:         make(map[string]float32),
+		entities:           make(map[int32]EntityInfo),
+		itemRegistry:       make(map[int32]string),
+		entityTypeRegistry: make(map[int32]string),
 	}
 }
 
@@ -127,54 +138,53 @@ func (gs *GameState) Status() string {
 	return gs.status
 }
 
-// SetConnections stores the server and client connections.
-func (gs *GameState) SetConnections(server, client *minecraft.Conn) {
+// SetSender stores the packet sender.
+func (gs *GameState) SetSender(sender PacketSender) {
 	gs.mu.Lock()
 	defer gs.mu.Unlock()
-	gs.serverConn = server
-	gs.clientConn = client
+	gs.sender = sender
 }
 
-// ClearConnections removes stored connections.
-func (gs *GameState) ClearConnections() {
-	gs.mu.Lock()
-	defer gs.mu.Unlock()
-	gs.serverConn = nil
-	gs.clientConn = nil
-}
-
-// ServerConn returns the server connection (nil if not connected).
-func (gs *GameState) ServerConn() *minecraft.Conn {
+// Sender returns the packet sender (nil if not connected).
+func (gs *GameState) Sender() PacketSender {
 	gs.mu.RLock()
 	defer gs.mu.RUnlock()
-	return gs.serverConn
+	return gs.sender
+}
+
+// ClearSession removes stored sender and resets session state.
+func (gs *GameState) ClearSession() {
+	gs.mu.Lock()
+	defer gs.mu.Unlock()
+	gs.sender = nil
+	gs.entities = make(map[int32]EntityInfo)
 }
 
 // SetIdentity stores the player's identity info.
-func (gs *GameState) SetIdentity(displayName, xuid string, entityID uint64) {
+func (gs *GameState) SetIdentity(displayName string, playerUUID uuid.UUID, entityID int32) {
 	gs.mu.Lock()
 	defer gs.mu.Unlock()
 	gs.displayName = displayName
-	gs.xuid = xuid
+	gs.playerUUID = playerUUID
 	gs.entityID = entityID
 }
 
-// Identity returns the player's display name and XUID.
-func (gs *GameState) Identity() (string, string) {
+// Identity returns the player's display name and UUID.
+func (gs *GameState) Identity() (string, uuid.UUID) {
 	gs.mu.RLock()
 	defer gs.mu.RUnlock()
-	return gs.displayName, gs.xuid
+	return gs.displayName, gs.playerUUID
 }
 
-// EntityID returns our entity runtime ID.
-func (gs *GameState) EntityID() uint64 {
+// EntityID returns our entity ID.
+func (gs *GameState) EntityID() int32 {
 	gs.mu.RLock()
 	defer gs.mu.RUnlock()
 	return gs.entityID
 }
 
 // UpdatePosition sets the current player position.
-func (gs *GameState) UpdatePosition(x, y, z, pitch, yaw float32) {
+func (gs *GameState) UpdatePosition(x, y, z float64, pitch, yaw float32) {
 	gs.mu.Lock()
 	defer gs.mu.Unlock()
 	gs.posX = x
@@ -184,36 +194,53 @@ func (gs *GameState) UpdatePosition(x, y, z, pitch, yaw float32) {
 	gs.yaw = yaw
 }
 
+// UpdatePositionOnly sets position without changing rotation.
+func (gs *GameState) UpdatePositionOnly(x, y, z float64) {
+	gs.mu.Lock()
+	defer gs.mu.Unlock()
+	gs.posX = x
+	gs.posY = y
+	gs.posZ = z
+}
+
+// UpdateRotation sets rotation without changing position.
+func (gs *GameState) UpdateRotation(pitch, yaw float32) {
+	gs.mu.Lock()
+	defer gs.mu.Unlock()
+	gs.pitch = pitch
+	gs.yaw = yaw
+}
+
 // Position returns the current player position and rotation.
-func (gs *GameState) Position() (x, y, z, pitch, yaw float32, dimension int32) {
+func (gs *GameState) Position() (x, y, z float64, pitch, yaw float32, dimension string) {
 	gs.mu.RLock()
 	defer gs.mu.RUnlock()
 	return gs.posX, gs.posY, gs.posZ, gs.pitch, gs.yaw, gs.dimension
 }
 
 // SetDimension updates the current dimension.
-func (gs *GameState) SetDimension(dim int32) {
+func (gs *GameState) SetDimension(dim string) {
 	gs.mu.Lock()
 	defer gs.mu.Unlock()
 	gs.dimension = dim
 }
 
 // SetInventory replaces the full inventory for a window.
-func (gs *GameState) SetInventory(windowID byte, items []protocol.ItemInstance) {
+func (gs *GameState) SetInventory(windowID byte, items []ItemSlot) {
 	gs.mu.Lock()
 	defer gs.mu.Unlock()
 	gs.inventory[windowID] = items
 }
 
 // UpdateInventorySlot updates a single inventory slot.
-func (gs *GameState) UpdateInventorySlot(windowID byte, slot int, item protocol.ItemInstance) {
+func (gs *GameState) UpdateInventorySlot(windowID byte, slot int, item ItemSlot) {
 	gs.mu.Lock()
 	defer gs.mu.Unlock()
 	if _, ok := gs.inventory[windowID]; !ok {
-		gs.inventory[windowID] = make([]protocol.ItemInstance, slot+1)
+		gs.inventory[windowID] = make([]ItemSlot, slot+1)
 	}
 	for len(gs.inventory[windowID]) <= slot {
-		gs.inventory[windowID] = append(gs.inventory[windowID], protocol.ItemInstance{})
+		gs.inventory[windowID] = append(gs.inventory[windowID], ItemSlot{})
 	}
 	gs.inventory[windowID][slot] = item
 }
@@ -226,27 +253,17 @@ func (gs *GameState) Inventory() []InventorySlot {
 	var result []InventorySlot
 	for _, items := range gs.inventory {
 		for i, item := range items {
-			if item.Stack.Count == 0 {
+			if !item.Present || item.Count == 0 {
 				continue
 			}
-			name := gs.resolveItemName(item.Stack.NetworkID)
 			result = append(result, InventorySlot{
 				Slot:  i,
-				Item:  name,
-				Count: int(item.Stack.Count),
+				Item:  item.Name,
+				Count: int(item.Count),
 			})
 		}
 	}
 	return result
-}
-
-// resolveItemName converts a network ID to an item name using the registry.
-// Must be called with at least a read lock held.
-func (gs *GameState) resolveItemName(networkID int32) string {
-	if name, ok := gs.itemRegistry[networkID]; ok {
-		return name
-	}
-	return fmt.Sprintf("unknown:%d", networkID)
 }
 
 // AppendChat adds a message to the chat history ring buffer.
@@ -273,17 +290,17 @@ func (gs *GameState) ChatHistory(n int) []ChatMessage {
 }
 
 // AddPlayer adds a player to the online player list.
-func (gs *GameState) AddPlayer(xuid, username string) {
+func (gs *GameState) AddPlayer(playerUUID uuid.UUID, username string) {
 	gs.mu.Lock()
 	defer gs.mu.Unlock()
-	gs.players[xuid] = PlayerInfo{Username: username, XUID: xuid}
+	gs.players[playerUUID] = PlayerInfo{Username: username, UUID: playerUUID}
 }
 
 // RemovePlayer removes a player from the online player list.
-func (gs *GameState) RemovePlayer(xuid string) {
+func (gs *GameState) RemovePlayer(playerUUID uuid.UUID) {
 	gs.mu.Lock()
 	defer gs.mu.Unlock()
-	delete(gs.players, xuid)
+	delete(gs.players, playerUUID)
 }
 
 // Players returns the list of online players.
@@ -304,12 +321,14 @@ func (gs *GameState) SetWorldTime(t int64) {
 	gs.worldTime = t
 }
 
-// SetHealth updates the player's health.
-func (gs *GameState) SetHealth(h float32) {
+// SetHealth updates the player's health, food, and saturation.
+func (gs *GameState) SetHealth(health float32, food int32, saturation float32) {
 	gs.mu.Lock()
 	defer gs.mu.Unlock()
-	gs.health = h
-	gs.attributes["health"] = h
+	gs.health = health
+	gs.food = food
+	gs.saturation = saturation
+	gs.attributes["health"] = health
 }
 
 // SetAttribute updates a named attribute.
@@ -317,117 +336,109 @@ func (gs *GameState) SetAttribute(name string, value float32) {
 	gs.mu.Lock()
 	defer gs.mu.Unlock()
 	gs.attributes[name] = value
-	if name == "minecraft:health" {
-		gs.health = value
+	if name == "minecraft:generic.max_health" {
+		// Track max health separately if needed
 	}
 }
 
-// InitFromGameData populates world info from the StartGame GameData.
-func (gs *GameState) InitFromGameData(gd minecraft.GameData) {
+// InitFromLogin populates world info from the Login (Play) packet data.
+func (gs *GameState) InitFromLogin(entityID int32, gameMode int32, dimension string, worldName string) {
 	gs.mu.Lock()
 	defer gs.mu.Unlock()
-	gs.worldName = gd.WorldName
-	gs.gameMode = gd.PlayerGameMode
-	gs.worldTime = gd.Time
-	gs.dimension = gd.Dimension
-	gs.spawnPos = gd.WorldSpawn
-	gs.posX = gd.PlayerPosition.X()
-	gs.posY = gd.PlayerPosition.Y()
-	gs.posZ = gd.PlayerPosition.Z()
-	gs.pitch = gd.Pitch
-	gs.yaw = gd.Yaw
+	gs.entityID = entityID
+	gs.gameMode = gameMode
+	gs.dimension = dimension
+	gs.worldName = worldName
 	gs.health = 20 // default
+	gs.food = 20
+	gs.saturation = 5
+}
 
-	// Build item registry: map network ID (RuntimeID from StartGame) to name.
-	// ItemEntry.RuntimeID is int16, ItemStack.NetworkID is int32 — they correspond.
-	for _, item := range gd.Items {
-		gs.itemRegistry[int32(item.RuntimeID)] = item.Name
-	}
-
+// SetSpawnPos updates the world spawn position.
+func (gs *GameState) SetSpawnPos(x, y, z int32) {
+	gs.mu.Lock()
+	defer gs.mu.Unlock()
+	gs.spawnPos = [3]int32{x, y, z}
 }
 
 // WorldInfo returns the cached world information.
-func (gs *GameState) WorldInfo() (worldName string, worldTime int64, gameMode int32, health float32, spawnPos protocol.BlockPos) {
+func (gs *GameState) WorldInfo() (worldName string, worldTime int64, gameMode int32, health float32, spawnPos [3]int32) {
 	gs.mu.RLock()
 	defer gs.mu.RUnlock()
 	return gs.worldName, gs.worldTime, gs.gameMode, gs.health, gs.spawnPos
 }
 
 // AddEntity adds or updates a tracked entity.
-func (gs *GameState) AddEntity(runtimeID uint64, entityType string, pos mgl32.Vec3) {
+func (gs *GameState) AddEntity(entityID int32, entityType string, pos [3]float64) {
 	gs.mu.Lock()
 	defer gs.mu.Unlock()
-	gs.entities[runtimeID] = EntityInfo{
-		RuntimeID: runtimeID,
-		Type:      entityType,
-		Position:  pos,
+	gs.entities[entityID] = EntityInfo{
+		EntityID: entityID,
+		Type:     entityType,
+		Position: pos,
 	}
 }
 
 // RemoveEntity removes a tracked entity.
-func (gs *GameState) RemoveEntity(runtimeID uint64) {
+func (gs *GameState) RemoveEntity(entityID int32) {
 	gs.mu.Lock()
 	defer gs.mu.Unlock()
-	delete(gs.entities, runtimeID)
+	delete(gs.entities, entityID)
 }
 
-// UpdateEntityPosition updates an entity's position.
-func (gs *GameState) UpdateEntityPosition(runtimeID uint64, pos mgl32.Vec3) {
+// UpdateEntityPosition updates an entity's position by applying a delta.
+// Delta values are in 1/4096 of a block (Java Edition encoding).
+func (gs *GameState) UpdateEntityPosition(entityID int32, dx, dy, dz int16) {
 	gs.mu.Lock()
 	defer gs.mu.Unlock()
-	if e, ok := gs.entities[runtimeID]; ok {
+	if e, ok := gs.entities[entityID]; ok {
+		e.Position[0] += float64(dx) / 4096.0
+		e.Position[1] += float64(dy) / 4096.0
+		e.Position[2] += float64(dz) / 4096.0
+		gs.entities[entityID] = e
+	}
+}
+
+// SetEntityPosition sets an entity's absolute position.
+func (gs *GameState) SetEntityPosition(entityID int32, pos [3]float64) {
+	gs.mu.Lock()
+	defer gs.mu.Unlock()
+	if e, ok := gs.entities[entityID]; ok {
 		e.Position = pos
-		gs.entities[runtimeID] = e
+		gs.entities[entityID] = e
 	}
 }
 
-// SetVerbosePacketLog enables or disables verbose packet logging.
-func (gs *GameState) SetVerbosePacketLog(enabled bool) {
-	gs.mu.Lock()
-	defer gs.mu.Unlock()
-	gs.verbosePacketLog = enabled
-}
-
-// VerbosePacketLog returns whether verbose packet logging is enabled.
-func (gs *GameState) VerbosePacketLog() bool {
+// ResolveEntityType returns the entity type name for a registry ID.
+func (gs *GameState) ResolveEntityType(registryID int32) string {
 	gs.mu.RLock()
 	defer gs.mu.RUnlock()
-	return gs.verbosePacketLog
-}
-
-// ResolveItemName converts a network ID to an item name using the registry (thread-safe).
-func (gs *GameState) ResolveItemName(networkID int32) string {
-	gs.mu.RLock()
-	defer gs.mu.RUnlock()
-	return gs.resolveItemName(networkID)
-}
-
-// ResolveItemNetworkID returns the network ID for a given item name by reverse-lookup
-// in the item registry. Returns (0, false) if the name is not found.
-func (gs *GameState) ResolveItemNetworkID(name string) (int32, bool) {
-	gs.mu.RLock()
-	defer gs.mu.RUnlock()
-	for id, n := range gs.itemRegistry {
-		if n == name {
-			return id, true
-		}
-	}
-	return 0, false
-}
-
-// LearnBlock stores an observed block runtime ID to name mapping.
-func (gs *GameState) LearnBlock(runtimeID uint32, name string) {
-	gs.mu.Lock()
-	defer gs.mu.Unlock()
-	gs.blockRegistry[runtimeID] = name
-}
-
-// ResolveBlockName returns the learned name for a block runtime ID, or "rid:NNNNN".
-func (gs *GameState) ResolveBlockName(runtimeID uint32) string {
-	gs.mu.RLock()
-	defer gs.mu.RUnlock()
-	if name, ok := gs.blockRegistry[runtimeID]; ok {
+	if name, ok := gs.entityTypeRegistry[registryID]; ok {
 		return name
 	}
-	return fmt.Sprintf("rid:%d", runtimeID)
+	return fmt.Sprintf("unknown:%d", registryID)
+}
+
+// SetEntityTypeRegistry stores the entity type registry from Configuration.
+func (gs *GameState) SetEntityTypeRegistry(registry map[int32]string) {
+	gs.mu.Lock()
+	defer gs.mu.Unlock()
+	gs.entityTypeRegistry = registry
+}
+
+// SetItemRegistry stores the item registry from Configuration.
+func (gs *GameState) SetItemRegistry(registry map[int32]string) {
+	gs.mu.Lock()
+	defer gs.mu.Unlock()
+	gs.itemRegistry = registry
+}
+
+// ResolveItemName returns the item name for a registry ID.
+func (gs *GameState) ResolveItemName(registryID int32) string {
+	gs.mu.RLock()
+	defer gs.mu.RUnlock()
+	if name, ok := gs.itemRegistry[registryID]; ok {
+		return name
+	}
+	return fmt.Sprintf("unknown:%d", registryID)
 }

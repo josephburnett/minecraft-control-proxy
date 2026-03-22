@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"flag"
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -14,10 +13,9 @@ import (
 )
 
 func main() {
-	listenAddr := flag.String("listen", ":19132", "Address for the Minecraft proxy listener")
-	invite := flag.String("invite", "", "Realm invite code (overrides REALM_INVITE env / .realm-invite file)")
-	authOnly := flag.Bool("auth", false, "Authenticate with Xbox Live and exit")
-	verbosePackets := flag.Bool("verbose-packets", false, "Enable verbose building packet logging")
+	listenAddr := flag.String("listen", ":25565", "Address for the Minecraft proxy listener")
+	backendAddr := flag.String("backend", "localhost:25566", "Address of the backend Paper server")
+	onlineMode := flag.Bool("online-mode", true, "Verify players with Mojang session servers")
 	flag.Parse()
 
 	// Log to file (stdout is MCP stdio, stderr may not be visible)
@@ -30,32 +28,8 @@ func main() {
 		Level: slog.LevelDebug,
 	})))
 
-	// Load Xbox Live token
-	tokenSource, err := getTokenSource()
-	if err != nil {
-		slog.Error("authentication failed", "error", err)
-		os.Exit(1)
-	}
-
-	if *authOnly {
-		fmt.Fprintln(os.Stderr, "Authentication successful")
-		os.Exit(0)
-	}
-
-	// Resolve realm invite code
-	inviteCode := *invite
-	if inviteCode == "" {
-		var err error
-		inviteCode, err = getRealmInvite()
-		if err != nil {
-			slog.Error("realm invite error", "error", err)
-			os.Exit(1)
-		}
-	}
-
 	// Create game state
 	state := NewGameState()
-	state.SetVerbosePacketLog(*verbosePackets)
 
 	// Create MCP server
 	mcpServer := server.NewMCPServer(
@@ -81,7 +55,7 @@ func main() {
 	}()
 
 	// Start proxy in background goroutine
-	go startProxy(ctx, *listenAddr, inviteCode, tokenSource, state)
+	go startProxy(ctx, *listenAddr, *backendAddr, *onlineMode, state)
 
 	// Serve MCP over stdio (blocks)
 	slog.Info("MCP server starting on stdio")
