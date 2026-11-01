@@ -6,12 +6,22 @@ codecs, the handshake against offline servers, and the relay with our own client
 Prerequisites: `cargo build --release`, `mcbridge.json` configured, `target/release/mcbridge auth bedrock`
 and/or `auth java` completed, log level `debug` for the first run (`--log-level debug`).
 
+Before any Bedrock test with a real client on this machine, stop the dockerized test server: it uses host
+networking and owns UDP 7551, the LAN discovery port (`docker compose -f test/compose.yml stop bedrock`).
+
+Joe's devices: a Windows laptop and a Nintendo Switch. The Switch cannot add servers by address; it must find
+the proxy through LAN discovery on the same Wi-Fi. Two devices playing at the same time need two proxy
+entries with two `account` names and two sign-ins.
+
 ## 1. Connect
 
 - [ ] Start Claude Code in the repo so `.mcp.json` launches `mcbridge serve`. `status` tool reports
       `waiting_for_client` for each proxy.
-- [ ] Bedrock: add a server in the game pointing at the listen address and port. The server list entry shows
-      the upstream's MOTD and player count (the proxy mirrors the upstream status).
+- [ ] Bedrock, Switch: open Play, Friends tab. The proxy appears as a LAN world with the upstream's name
+      and player count (the proxy mirrors the upstream status). First join may show a trust prompt for the
+      proxy's identity; it must not reappear after restarting the proxy (the key is persisted in `.auth/`).
+- [ ] Bedrock, Windows: the same under LAN games, and also via Add Server with this machine's LAN address and
+      the listen port (HTTP signaling).
 - [ ] Join. The world loads with your own skin and the same resource/behavior packs as a direct connection.
       `status` reports `connected`, your name and XUID/UUID, position and dimension.
 - [ ] Java: same with the Java client against the Java listen address; `online_mode: true` must still let you in.
@@ -78,8 +88,9 @@ and/or `auth java` completed, log level `debug` for the first run (`--log-level 
 
 ## 6. Realms
 
-- [ ] Bedrock Realm by invite code resolves and connects. If the log says the Realm returned a NetherNet
-      address, note the date; NetherNet is not supported yet.
+- [ ] Bedrock Realm by invite code resolves (log shows the NetherNet network id) and connects over the Xbox
+      Live signaling WebSocket. This path has only been tested against a fake signaling service: note any
+      error text from the log verbatim.
 - [ ] Java Realm by id (from `mcbridge realms java`) resolves and connects.
 
 ## 7. Java specifics

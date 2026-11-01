@@ -3,6 +3,7 @@
 
 # Secrets and local state
 .auth/
+mcbridge.json
 .realm-invite
 .realm-token
 *.log

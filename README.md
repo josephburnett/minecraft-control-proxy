@@ -1,46 +1,89 @@
 # mcbridge
 
-A Minecraft proxy that is also an MCP server. You play normally through it; Claude observes the same stream
-and acts as you: runs command sequences, builds large structures, teleports, reads the world.
+A Minecraft proxy that is also an MCP server. You play normally through it; Claude observes the same packet
+stream and acts as you: runs command sequences, builds large structures with the fewest `/fill` commands,
+teleports, and reads the world from the chunks the server sends.
 
-Supports Bedrock Edition (Realms over RakNet, or any server) and Java Edition (Realms or any server).
-Written in Rust with minimal dependencies. See [docs/DESIGN.md](docs/DESIGN.md).
+- **Bedrock Edition** over NetherNet (the only transport since 26.60): Realms by invite code, dedicated
+  servers by address, and a listener your Switch, phone or PC finds under LAN games.
+- **Java Edition**: Realms by id or any server by address, with optional session-server verification of
+  the connecting player.
+- Rust, hand-rolled protocols, one dependency exception (webrtc-rs for the WebRTC layer NetherNet needs).
 
-## Status
+Design: [docs/DESIGN.md](docs/DESIGN.md). Manual checks that need real clients: [docs/VERIFY.md](docs/VERIFY.md).
 
-Under construction. The design is final; the crates are being implemented.
+## How it works
+
+The proxy terminates the login on both legs with its own account and then relays every packet raw and
+immediately. Observation decodes copies of a watched set of packets into a shared model (position, inventory,
+players, entities, chat, command output, block world). Actions inject packets shaped exactly like the real
+client's, learned from the client's own traffic where possible: `CommandRequest` / `chat_command` for
+commands, the client's block-placement sequence for `place_blocks`. There is no flush timer, no keep-alive
+loop and no synthesized movement.
 
 ## Build
+
+Rust 1.99 or newer (`rustup` installs it).
 
 ```
 cargo build --release
 ```
 
-## Configure
+## Set up
 
-Create `mcbridge.json` (see `docs/DESIGN.md` for all fields):
+1. Copy `mcbridge.example.json` to `mcbridge.json` and edit it. Each proxy has an edition, a listen address
+   and an upstream (`realm_invite_file` / `realm_invite` / `address` for Bedrock, `realm_id` / `address` for
+   Java). Bedrock listeners bind the LAN so other devices can find them, which requires `allow_identities`
+   with your XUID. Add `"account": "<name>"` to a proxy to give it its own sign-in (two devices playing at
+   once need two proxies and two accounts).
+2. Sign in once per edition (and per named account). The command prints a URL and a code:
+   ```
+   target/release/mcbridge auth bedrock
+   target/release/mcbridge auth java
+   target/release/mcbridge auth bedrock --account kid
+   ```
+   Tokens are cached under `.auth/` (mode 0600, gitignored).
+3. For a Bedrock Realm, put the invite code in `.realm-invite`. `target/release/mcbridge realms bedrock`
+   lists the Realms the account can see; `realms java` prints the ids Java proxies use.
+4. `.mcp.json` is already set up to start `mcbridge serve` for Claude Code. Restart Claude Code in this
+   directory and run the `status` tool.
 
-```json
-{
-  "log": "mcbridge.log",
-  "proxies": [
-    { "name": "realm", "edition": "bedrock", "listen": "127.0.0.1:19132",
-      "upstream": { "realm_invite_file": ".realm-invite" } }
-  ]
-}
+Connect the game:
+
+- **Switch / phone / Xbox (Bedrock):** on the same Wi-Fi, the proxy appears under Friends or LAN games.
+- **Windows (Bedrock):** LAN games, or Add Server with this machine's address and the listen port.
+- **Java:** add a server with the Java listen address.
+
+Diagnostics: `mcbridge ping bedrock <host:port>`, `mcbridge ping java <host[:port]>`,
+`--log-level debug`. Logs go to the file named in the config, never to stdout.
+
+## MCP tools
+
+`status`, `run_commands`, `build`, `place_blocks`, `blocks`, `teleport`, `players`, `entities`,
+`inventory`, `chat`, `events`. Pass `target` only when several proxies run.
+
+## Develop
+
+```
+cargo test --workspace                                   # unit and loopback tests
+cargo clippy --workspace --all-targets -- -D warnings
+docker compose -f test/compose.yml up -d                 # offline Bedrock (NetherNet, 19140) and Java (25570)
+MCBRIDGE_BDS=127.0.0.1:19140  cargo test -p mcbridge-bedrock   --test bds     -- --ignored --test-threads 1
+MCBRIDGE_BDS=127.0.0.1:19140  cargo test -p mcbridge-nethernet --test interop -- --ignored
+MCBRIDGE_JAVA=127.0.0.1:25570 cargo test -p mcbridge-java live_ -- --ignored
 ```
 
-Sign in once per edition (device-code flow, prints a URL and code):
+The Bedrock test server uses host networking and owns UDP 7551 (LAN discovery). Stop it before testing with
+a real Bedrock client on this machine: `docker compose -f test/compose.yml stop bedrock`.
 
-```
-target/release/mcbridge auth bedrock
-```
-
-`.mcp.json` starts `mcbridge serve` for Claude Code. Point your game client at the listen address.
+Crates: `core` (`mccore`, shared model and tools), `mcp`, `http`, `auth`, `nethernet`, `bedrock`, `java`,
+`mcbridge` (binary), `gendata` (regenerates the bundled block, registry, packet-id and translation data).
 
 ## Credits
 
-Protocol behaviour was ported with reference to [gophertunnel](https://github.com/Sandertv/gophertunnel) and
-[go-raknet](https://github.com/Sandertv/go-raknet) (MIT), Mojang's
+Protocol behaviour was ported with reference to [gophertunnel](https://github.com/Sandertv/gophertunnel),
+[go-nethernet](https://github.com/df-mc/go-nethernet), go-xsapi and go-playfab (MIT), Mojang's
 [Bedrock protocol docs](https://mojang.github.io/bedrock-protocol-docs/latest/) and the
-[Minecraft Wiki](https://minecraft.wiki/w/Java_Edition_protocol).
+[Minecraft Wiki](https://minecraft.wiki/w/Java_Edition_protocol). The WebRTC layer is
+[webrtc-rs](https://github.com/webrtc-rs/webrtc). Bundled data comes from Mojang's `bedrock-samples` and
+the Java server's data generator (provenance in each `data/README.md`).

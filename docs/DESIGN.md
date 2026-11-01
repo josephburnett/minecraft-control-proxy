@@ -65,8 +65,9 @@ Everything after login is relayed raw.
 **Lockstep handshake.** When a game client connects, the proxy immediately dials upstream. Each leg completes
 only the part of the handshake that is cryptographically bound to the proxy:
 
-- Bedrock: `RequestNetworkSettings` / `NetworkSettings`, `Login`, `ServerToClientHandshake`,
-  `ClientToServerHandshake`, `PlayStatus(LoginSuccess)`.
+- Bedrock: `RequestNetworkSettings` / `NetworkSettings`, `Login`, `PlayStatus(LoginSuccess)`. On
+  NetherNet the `ServerToClientHandshake` / `ClientToServerHandshake` encryption step is skipped, as the
+  real client and server do, because DTLS already encrypts the transport.
 - Java: `Handshake`, `LoginStart`, `EncryptionRequest`/`EncryptionResponse`, `SetCompression`,
   `LoginSuccess`, `LoginAcknowledged`.
 
@@ -80,9 +81,12 @@ directly; only identity-bound fields (keys, server address, identity token) are 
 
 ```
 recv frame -> decrypt -> decompress -> split into packets
-  for each packet: peek id; if watched -> decode a *copy* into state (never mutate the original)
   -> recompress for the other leg -> encrypt -> send now
+  then: for each packet: peek id; if watched -> decode a *copy* into state (never mutate the original)
 ```
+
+Forwarding happens before observation so a large chunk decode never delays its own batch; since observation
+never changes bytes the result is identical.
 
 Packet bytes forwarded are the original slices. Compression and encryption are per leg, so re-framing is
 unavoidable, but the packet payloads are identical. There is no flush timer anywhere. The client leg may be
@@ -133,7 +137,7 @@ Designed for three goals: run sequences of commands, build large things quickly,
 |---|---|
 | `status` | Connection state per proxy, player identity, position, dimension, health, game mode, server. |
 | `run_commands` | Execute an ordered list of commands as the player. Returns per-command output, success and timing. Options: `stop_on_error`, `delay_ms`, `target` (which proxy). |
-| `build` | Compile a structure into the fewest `/fill`, `/setblock` and `/clone` commands and execute them. Input: shapes (`box`, `hollow_box`, `sphere`, `cylinder`, `line`, `plane`) and explicit block lists. Options: dry run, verify against the world model after building, rate limit. |
+| `build` | Compile a structure into the fewest `/fill` and `/setblock` commands and execute them. Input: shapes (`box`, `hollow_box`, `sphere`, `cylinder`, `line`; a plane is a one-thick box) and explicit block lists. Options: dry run, verify against the world model after building, delay between commands. |
 | `place_blocks` | Faithful client-packet block placement for detail work (Bedrock). |
 | `blocks` | World queries: `at`, `region` (run-length encoded), `find` (by name, radius), `surface` (highest block). |
 | `teleport` | Teleport the player (a `/tp` through `run_commands` semantics with position confirmation from the stream). |
@@ -228,8 +232,12 @@ Java listeners default to loopback. Bedrock listeners bind the LAN interface bec
 phone or PC) is usually another device; `allow_identities` is therefore required for Bedrock so only the
 configured accounts can use the proxy's upstream identity.
 
-Subcommands: `serve` (default, MCP on stdio), `auth <edition>` (interactive device-code login),
-`realms <edition>` (list reachable Realms), `ping <edition> <address>` (status query).
+Additional per-proxy fields: `account` (a named sign-in; its tokens live in `<auth_dir>/<account>/`, so
+two devices playing at once use two proxies with two accounts), `offline` (self-signed login for
+offline-mode test servers). Top level: `auth_dir` (default `.auth`).
+
+Subcommands: `serve` (default, MCP on stdio), `auth <edition> [--account NAME]` (interactive device-code
+login), `realms <edition>` (list reachable Realms), `ping <edition> <address>` (status query).
 
 ## Dependency policy
 
