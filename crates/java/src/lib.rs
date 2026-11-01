@@ -11,18 +11,36 @@
 //! - [`chunk`]: chunk sections and block updates into [`mccore::World`].
 //! - [`registry`]: block states, items and entity types for 26.3 (from `data/`).
 //!
-//! Session layer (to be written): login state machines for both legs, `relay`, `observe`,
-//! `actions`, `proxy` (Backend impl).
+//! Session layer:
+//! - [`session`]: per-leg state and the lockstep login of both legs.
+//! - [`relay`]: the raw two-way relay with the injection channel.
+//! - [`observe`]: watched packets -> snapshot, world and events.
+//! - [`actions`]: commands (`chat_command`) with feedback attribution, chat via `tellraw`.
+//! - [`proxy`]: listener, status mirroring, one session at a time, [`mccore::Backend`].
+//! - [`resolve`]: upstream address and SRV resolution.
 
+pub mod actions;
 pub mod chunk;
 pub mod codec;
 pub mod crypto;
 pub mod frame;
 pub mod nbt;
+pub mod observe;
 pub mod packet_ids;
 pub mod packets;
+pub mod proxy;
 pub mod registry;
+pub mod relay;
+pub mod resolve;
+pub mod session;
 pub mod text;
+
+pub use proxy::Proxy;
+
+#[cfg(test)]
+mod live_tests;
+#[cfg(test)]
+mod testbot;
 
 pub use packets::status::{ServerStatus, StatusPlayer, StatusPlayers, StatusVersion};
 
@@ -79,7 +97,6 @@ where
 }
 
 use std::net::SocketAddr;
-use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpstreamConfig {
@@ -100,21 +117,6 @@ pub struct Config {
     pub allow_identities: Vec<String>,
     /// Log in upstream without an account (offline-mode test servers only).
     pub offline: bool,
-}
-
-pub struct Proxy {
-    _private: (),
-}
-
-impl Proxy {
-    pub async fn start(
-        _config: Config,
-        _account: Option<Arc<auth::java::Account>>,
-    ) -> Result<Arc<Proxy>, mccore::Error> {
-        Err(mccore::Error::Unsupported(
-            "java proxy not implemented yet".into(),
-        ))
-    }
 }
 
 #[cfg(test)]

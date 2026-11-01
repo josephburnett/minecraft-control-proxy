@@ -35,7 +35,9 @@ services:
       VERSION: LATEST
       MODE: creative
       LEVEL_TYPE: flat
-      OPS: mcbridge
+      # Offline-mode UUID of the player name "mcbridge" (what our dialer logs in as); the
+      # online UUID that a bare name would resolve to is never used here.
+      OPS: b0c88ea8-0303-34d4-a614-a23106f92e57
       ENFORCE_SECURE_PROFILE: "false"
       MEMORY: 1G
     ports:

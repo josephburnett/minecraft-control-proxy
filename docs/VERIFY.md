@@ -61,3 +61,31 @@ and/or `auth java` completed, log level `debug` for the first run (`--log-level 
 - [ ] Bedrock Realm by invite code resolves and connects. If the log says the Realm returned a NetherNet
       address, note the date; NetherNet is not supported yet.
 - [ ] Java Realm by id (from `mcbridge realms java`) resolves and connects.
+
+## 7. Java specifics
+
+Automated tests cover login, relay, commands and observation against the offline test server with our own
+client. These need the real Java 26.3 client and real accounts.
+
+- [ ] `online_mode: true`: join through the proxy with your own account. The proxy verifies you with the
+      session server; a second account that is not in `allow_identities` is refused with "... is not allowed
+      to use this proxy" before the world loads.
+- [ ] The proxy logs in upstream as the account from `mcbridge auth java`. Join with that same account and
+      check chat on a server with `enforce-secure-profile=true` (any Realm): your typed chat shows as signed
+      (no grey "not secure" marker) and you are not kicked. Joining with a different account than the proxy's
+      is expected to break signed chat; note what happens.
+- [ ] F3 / the server list ping through the proxy shows the upstream's MOTD, player count and version; the
+      latency figure is the client-to-proxy hop (the proxy answers the ping itself).
+- [ ] Commands typed in the game still work, including ones with signed arguments (`/msg`, `/me`, `/say`).
+      `run_commands` with `["msg <you> hi"]` on a server that enforces secure profiles is expected to fail with
+      a server message (unsigned command with signable arguments), not a kick.
+- [ ] `chat` shows `<YourName> message` in game for everyone (it is a `/tellraw @a`; needs operator).
+- [ ] Reconfiguration: a server that sends players back to configuration (e.g. a resource pack prompt after
+      join, or `/transfer` to another server) keeps working; after a `/transfer` the client reconnects to the
+      target directly and the proxy reports `disconnected`.
+- [ ] Upstream `address` with an SRV record (a hostname whose `_minecraft._tcp` record points elsewhere)
+      connects to the SRV target, as the vanilla client does.
+- [ ] Die and respawn; change dimension through a portal: `status` follows, `events` shows `died` with the
+      death message and `dimension_changed`; `blocks` answers in the new dimension.
+- [ ] Inventory: pick up, drop and move items; `inventory` matches the game (slots are menu slots: 36-44
+      hotbar, 9-35 main, 5-8 armor, 45 offhand). Switch hotbar slots: `held_slot` follows.

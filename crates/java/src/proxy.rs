@@ -1,0 +1,705 @@
+//! The Java proxy: TCP listener, one game session at a time, status mirroring, and the
+//! [`mccore::Backend`] implementation.
+//!
+//! Connections are handled concurrently: server list pings are answered at any time with the
+//! upstream's own status (fetched through a short cache), while only one game client may be
+//! in a session; a second one gets a login disconnect saying the proxy is busy.
+
+use crate::actions::Actions;
+use crate::observe::Observer;
+use crate::packets::Packet;
+use crate::packets::handshake::{Intent, Intention};
+use crate::packets::status::{PingRequest, PongResponse, StatusRequest, StatusResponse};
+use crate::relay::{self, PhaseCell, RelayEnd};
+use crate::resolve;
+use crate::session::{
+    self, ClientAuth, HasJoinedFn, Identity, Leg, TcpLeg, UpstreamTarget, accept_client,
+    dial_upstream, read_intention, refuse,
+};
+use crate::{Config, ServerStatus, UpstreamConfig};
+use mccore::{
+    Backend, BlockPos, BlockState, BoxFuture, CommandResult, Edition, Error, Event, EventLog,
+    Snapshot, SnapshotStore, Status, World,
+};
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+
+/// How long a mirrored upstream status is reused.
+const STATUS_CACHE: Duration = Duration::from_secs(5);
+/// How long a resolved Realm address is reused for status pings (game sessions always ask
+/// the Realms API, as the client does).
+const REALM_ADDRESS_CACHE: Duration = Duration::from_secs(300);
+/// Status fetches must not hold up the server list for long.
+const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub struct Proxy {
+    config: Config,
+    account: Option<Arc<auth::java::Account>>,
+    local_addr: SocketAddr,
+    snapshot: Arc<SnapshotStore>,
+    world: Arc<World>,
+    events: Arc<EventLog>,
+    observer: Arc<Observer>,
+    actions: Actions,
+    client_auth: ClientAuth,
+    busy: AtomicBool,
+    status_cache: tokio::sync::Mutex<Option<(Instant, String)>>,
+    realm_cache: Mutex<Option<(Instant, (String, u16))>>,
+}
+
+impl Proxy {
+    /// Bind the listener and start accepting. `account` is required unless `config.offline`
+    /// (it is checked when a client connects, so the listener and status mirror work anyway).
+    pub async fn start(
+        config: Config,
+        account: Option<Arc<auth::java::Account>>,
+    ) -> Result<Arc<Proxy>, Error> {
+        Proxy::start_with(config, account, session::session_server_has_joined()).await
+    }
+
+    /// [`start`](Self::start) with an explicit session server check for the client leg.
+    pub async fn start_with(
+        config: Config,
+        account: Option<Arc<auth::java::Account>>,
+        has_joined: HasJoinedFn,
+    ) -> Result<Arc<Proxy>, Error> {
+        let listener = TcpListener::bind(config.listen)
+            .await
+            .map_err(|e| Error::Io(format!("listen on {}: {e}", config.listen)))?;
+        let local_addr = listener.local_addr()?;
+        let key = if config.online_mode {
+            let k = tokio::task::spawn_blocking(crate::crypto::ServerKey::generate)
+                .await
+                .map_err(|e| Error::Protocol(e.to_string()))?
+                .map_err(|e| Error::Protocol(e.to_string()))?;
+            Some(Arc::new(k))
+        } else {
+            None
+        };
+        let snapshot = Arc::new(SnapshotStore::new(Edition::Java));
+        let world = Arc::new(World::new());
+        let events = Arc::new(EventLog::default());
+        let observer = Arc::new(Observer::new(
+            snapshot.clone(),
+            world.clone(),
+            events.clone(),
+        ));
+        let server = match &config.upstream {
+            UpstreamConfig::Address(a) => a.clone(),
+            UpstreamConfig::Realm(id) => format!("realm {id}"),
+        };
+        snapshot.update(|s| {
+            s.server = Some(server);
+            s.status = Status::WaitingForClient;
+        });
+        events.push(Event::Status {
+            status: Status::WaitingForClient,
+            detail: Some(format!("listening on {local_addr}")),
+        });
+        let client_auth = ClientAuth {
+            online_mode: config.online_mode,
+            allow_identities: config.allow_identities.clone(),
+            key,
+            has_joined,
+        };
+        let proxy = Arc::new(Proxy {
+            actions: Actions::new(observer.clone(), events.clone()),
+            config,
+            account,
+            local_addr,
+            snapshot,
+            world,
+            events,
+            observer,
+            client_auth,
+            busy: AtomicBool::new(false),
+            status_cache: tokio::sync::Mutex::new(None),
+            realm_cache: Mutex::new(None),
+        });
+        let me = proxy.clone();
+        tokio::spawn(async move { me.accept_loop(listener).await });
+        Ok(proxy)
+    }
+
+    /// The bound listen address (useful with port 0).
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    pub fn observer(&self) -> &Arc<Observer> {
+        &self.observer
+    }
+
+    /// Server list ping against `address` (`host[:port]`, SRV applied as the client does).
+    pub async fn status_query(address: &str) -> Result<(ServerStatus, Duration), Error> {
+        let (host, port) = resolve::resolve_address(address).await?;
+        let mut stream = connect(&host, port, STATUS_TIMEOUT).await?;
+        tokio::time::timeout(
+            STATUS_TIMEOUT,
+            crate::query_status(&mut stream, &host, port),
+        )
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(|e| Error::Io(format!("status query to {host}:{port}: {e}")))
+    }
+
+    fn set_status(&self, status: Status, detail: Option<String>) {
+        self.snapshot.update(|s| s.status = status);
+        self.events.push(Event::Status { status, detail });
+    }
+
+    async fn accept_loop(self: Arc<Self>, listener: TcpListener) {
+        loop {
+            let (stream, peer) = match listener.accept().await {
+                Ok(c) => c,
+                Err(e) => {
+                    log::warn!("{}: accept failed: {e}", self.config.name);
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            };
+            let me = self.clone();
+            tokio::spawn(async move { me.handle_connection(stream, peer).await });
+        }
+    }
+
+    async fn handle_connection(self: Arc<Self>, stream: TcpStream, peer: SocketAddr) {
+        let mut leg = Leg::tcp(stream, format!("client {peer}"));
+        let intention = match read_intention(&mut leg).await {
+            Ok(i) => i,
+            Err(e) => {
+                log::debug!("{}: {e}", self.config.name);
+                return;
+            }
+        };
+        if intention.intent == Intent::Status {
+            if let Err(e) = self.serve_status(&mut leg, &intention).await {
+                log::debug!("{}: status ping from {peer}: {e}", self.config.name);
+            }
+            leg.close().await;
+            return;
+        }
+        if self.busy.swap(true, Ordering::AcqRel) {
+            log::info!("{}: refusing {peer}: a session is active", self.config.name);
+            if leg.recv("login hello").await.is_ok() {
+                refuse(
+                    &mut leg,
+                    "This mcbridge proxy is busy: another game session is active.",
+                )
+                .await;
+            }
+            return;
+        }
+        log::info!("{}: game client {peer} connecting", self.config.name);
+        let result = self.run_session(leg, intention, peer).await;
+        let detail = match &result {
+            Ok(end) => {
+                log::info!(
+                    "{}: session ended ({:?}): {}",
+                    self.config.name,
+                    end.side,
+                    end.reason
+                );
+                end.reason.clone()
+            }
+            Err(e) => {
+                log::warn!("{}: session failed: {e}", self.config.name);
+                e.to_string()
+            }
+        };
+        self.actions.detach();
+        self.observer.reset();
+        self.world.clear();
+        self.snapshot.reset_session(Status::Disconnected);
+        self.events.push(Event::Status {
+            status: Status::Disconnected,
+            detail: Some(detail),
+        });
+        log::info!(
+            "{}: observation decode errors so far: {}",
+            self.config.name,
+            self.observer.decode_errors()
+        );
+        self.busy.store(false, Ordering::Release);
+    }
+
+    async fn run_session(
+        &self,
+        leg: TcpLeg,
+        intention: Intention,
+        peer: SocketAddr,
+    ) -> Result<RelayEnd, Error> {
+        self.set_status(Status::Connecting, Some(format!("client {peer}")));
+        let started = Instant::now();
+        let mut client = accept_client(leg, intention, &self.client_auth).await?;
+        let identity = if self.config.offline {
+            Identity::Offline
+        } else {
+            match &self.account {
+                Some(a) => Identity::Account(a.clone()),
+                None => {
+                    let msg = "mcbridge has no Java account signed in (run `mcbridge auth java`)";
+                    return Err(refuse(&mut client.leg, msg).await);
+                }
+            }
+        };
+        let (host, port) = match self.resolve_upstream(true).await {
+            Ok(a) => a,
+            Err(e) => {
+                let msg = format!("mcbridge could not resolve the upstream server: {e}");
+                return Err(refuse(&mut client.leg, &msg).await);
+            }
+        };
+        let stream = match connect(&host, port, session::STEP_TIMEOUT).await {
+            Ok(s) => s,
+            Err(e) => {
+                let msg = format!("mcbridge could not reach {host}:{port}: {e}");
+                return Err(refuse(&mut client.leg, &msg).await);
+            }
+        };
+        let up = Leg::tcp(stream, format!("server {host}:{port}"));
+        let target = UpstreamTarget { host, port };
+        let ready = dial_upstream(&mut client, up, &target, &identity).await?;
+        log::info!(
+            "{}: logged in upstream as {} ({}) in {} ms",
+            self.config.name,
+            ready.profile.name,
+            ready.profile.uuid,
+            started.elapsed().as_millis()
+        );
+        self.observer
+            .set_profile(ready.profile.uuid, &ready.profile.name);
+        let (tx, rx) = mpsc::channel(64);
+        let phase = Arc::new(PhaseCell::default());
+        self.actions.attach(tx, phase.clone());
+        Ok(relay::run(client.leg, ready.leg, rx, self.observer.clone(), phase).await)
+    }
+
+    /// Host and port to connect to. `for_session` always asks the Realms API for Realms.
+    async fn resolve_upstream(&self, for_session: bool) -> Result<(String, u16), Error> {
+        match &self.config.upstream {
+            UpstreamConfig::Address(a) => resolve::resolve_address(a).await,
+            UpstreamConfig::Realm(id) => {
+                if !for_session
+                    && let Some((at, addr)) = self
+                        .realm_cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone()
+                    && at.elapsed() < REALM_ADDRESS_CACHE
+                {
+                    return Ok(addr);
+                }
+                let acct = self.account.as_ref().ok_or_else(|| {
+                    Error::Unsupported("a Java account is required to join a Realm".into())
+                })?;
+                let u = acct
+                    .realm_address(*id)
+                    .await
+                    .map_err(|e| Error::Io(format!("Realm {id}: {e}")))?;
+                let addr = (u.host, u.port);
+                *self.realm_cache.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some((Instant::now(), addr.clone()));
+                Ok(addr)
+            }
+        }
+    }
+
+    /// Answer a server list ping with the upstream's status.
+    async fn serve_status(&self, leg: &mut TcpLeg, intention: &Intention) -> Result<(), Error> {
+        let req = leg.recv("status request").await?;
+        StatusRequest::decode(&req).map_err(|e| Error::Protocol(e.to_string()))?;
+        let json = self.upstream_status(intention.protocol_version).await;
+        leg.send(&StatusResponse { json }.encode()).await?;
+        // The client pings next; answering locally measures the client-proxy hop, as the
+        // server's own answer would measure the client-server one.
+        if let Ok(p) = leg.recv("ping request").await
+            && let Ok(ping) = PingRequest::decode(&p)
+        {
+            leg.send(
+                &PongResponse {
+                    timestamp: ping.timestamp,
+                }
+                .encode(),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn upstream_status(&self, protocol: i32) -> String {
+        let mut cache = self.status_cache.lock().await;
+        if let Some((at, json)) = cache.as_ref()
+            && at.elapsed() < STATUS_CACHE
+        {
+            return json.clone();
+        }
+        match self.fetch_upstream_status(protocol).await {
+            Ok(json) => {
+                *cache = Some((Instant::now(), json.clone()));
+                json
+            }
+            Err(e) => {
+                log::debug!("{}: upstream status: {e}", self.config.name);
+                serde_json::json!({
+                    "version": {"name": crate::GAME_VERSION, "protocol": protocol},
+                    "description": {"text": format!("mcbridge: upstream unreachable ({e})")},
+                })
+                .to_string()
+            }
+        }
+    }
+
+    async fn fetch_upstream_status(&self, protocol: i32) -> Result<String, Error> {
+        let (host, port) = self.resolve_upstream(false).await?;
+        let stream = connect(&host, port, STATUS_TIMEOUT).await?;
+        let mut leg = Leg::tcp(stream, format!("server {host}:{port}"));
+        let fut = async {
+            leg.send(
+                &Intention {
+                    protocol_version: protocol,
+                    address: host.clone(),
+                    port,
+                    intent: Intent::Status,
+                }
+                .encode(),
+            )
+            .await?;
+            leg.send(&StatusRequest.encode()).await?;
+            let p = leg.recv("status response").await?;
+            let resp = StatusResponse::decode(&p).map_err(|e| Error::Protocol(e.to_string()))?;
+            Ok::<_, Error>(resp.json)
+        };
+        let json = tokio::time::timeout(STATUS_TIMEOUT, fut)
+            .await
+            .map_err(|_| Error::Timeout)??;
+        leg.close().await;
+        Ok(json)
+    }
+}
+
+async fn connect(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, Error> {
+    match tokio::time::timeout(timeout, TcpStream::connect((host, port))).await {
+        Err(_) => Err(Error::Io(format!(
+            "timed out connecting to {host}:{port} after {}s",
+            timeout.as_secs()
+        ))),
+        Ok(Err(e)) => Err(Error::Io(format!("connect {host}:{port}: {e}"))),
+        Ok(Ok(s)) => Ok(s),
+    }
+}
+
+impl Backend for Proxy {
+    fn name(&self) -> &str {
+        &self.config.name
+    }
+
+    fn edition(&self) -> Edition {
+        Edition::Java
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        self.snapshot.get()
+    }
+
+    fn world(&self) -> Arc<World> {
+        self.world.clone()
+    }
+
+    fn events(&self) -> Arc<EventLog> {
+        self.events.clone()
+    }
+
+    fn send_chat<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            let name = self.snapshot.get().player_name.ok_or(Error::NotConnected)?;
+            self.actions.send_chat(&name, text).await
+        })
+    }
+
+    fn run_command<'a>(
+        &'a self,
+        command: &'a str,
+        timeout: Duration,
+    ) -> BoxFuture<'a, Result<CommandResult, Error>> {
+        Box::pin(self.actions.run_command(command, timeout))
+    }
+
+    fn place_block<'a>(
+        &'a self,
+        _pos: BlockPos,
+        _block: &'a BlockState,
+    ) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async {
+            Err(Error::Unsupported(
+                "faithful block placement is not implemented for Java; use the `build` tool \
+                 (setblock/fill commands) instead"
+                    .into(),
+            ))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::packets::ids;
+    use crate::packets::play::{ChatCommand, PlayerPosition, SystemChat};
+    use crate::packets::split_id;
+    use crate::session::tests::{FakeOpts, fake_upstream};
+    use crate::testbot::Bot;
+    use mccore::Vec3;
+    use std::sync::atomic::AtomicUsize;
+
+    fn config(upstream: SocketAddr, online_mode: bool) -> Config {
+        Config {
+            name: "test".into(),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            upstream: UpstreamConfig::Address(upstream.to_string()),
+            online_mode,
+            allow_identities: vec![],
+            offline: true,
+        }
+    }
+
+    async fn wait_status(p: &Proxy, s: Status) {
+        for _ in 0..500 {
+            if p.snapshot().status == s {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("status {s:?} not reached: {:?}", p.snapshot().status);
+    }
+
+    #[tokio::test]
+    async fn status_is_mirrored_from_upstream_with_a_cache() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let h = hits.clone();
+        tokio::spawn(async move {
+            loop {
+                let (s, _) = listener.accept().await.unwrap();
+                h.fetch_add(1, Ordering::SeqCst);
+                let mut leg = Leg::tcp(s, "proxy");
+                let i = Intention::decode(&leg.recv("hs").await.unwrap()).unwrap();
+                assert_eq!(i.intent, Intent::Status);
+                leg.recv("req").await.unwrap();
+                let json = r#"{"version":{"name":"26.3","protocol":777},"players":{"max":20,"online":3},"description":{"text":"Upstream MOTD"}}"#;
+                leg.send(&StatusResponse { json: json.into() }.encode())
+                    .await
+                    .unwrap();
+            }
+        });
+        let proxy = Proxy::start(config(addr, false), None).await.unwrap();
+        let listen = proxy.local_addr().to_string();
+        let (s, _) = Proxy::status_query(&listen).await.unwrap();
+        assert_eq!(s.description_plain(), "Upstream MOTD");
+        assert_eq!(s.players.unwrap().online, 3);
+        let (s, _) = Proxy::status_query(&listen).await.unwrap();
+        assert_eq!(s.description_plain(), "Upstream MOTD");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "second ping served from cache"
+        );
+        assert_eq!(proxy.snapshot().status, Status::WaitingForClient);
+    }
+
+    #[tokio::test]
+    async fn unreachable_upstream_status_and_no_session_actions() {
+        // A port nothing listens on.
+        let dead = {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap()
+        };
+        let proxy = Proxy::start(config(dead, false), None).await.unwrap();
+        let (s, _) = Proxy::status_query(&proxy.local_addr().to_string())
+            .await
+            .unwrap();
+        assert!(s.description_plain().contains("upstream unreachable"));
+        assert_eq!(
+            proxy
+                .run_command("time set day", Duration::from_millis(10))
+                .await,
+            Err(Error::NotConnected)
+        );
+        assert_eq!(proxy.send_chat("hi").await, Err(Error::NotConnected));
+        assert!(matches!(
+            proxy
+                .place_block(BlockPos::new(0, 0, 0), &BlockState::new("stone"))
+                .await,
+            Err(Error::Unsupported(m)) if m.contains("build")
+        ));
+        assert_eq!(proxy.name(), "test");
+        assert_eq!(proxy.edition(), Edition::Java);
+        assert_eq!(proxy.snapshot().server, Some(dead.to_string()));
+
+        // A game client is told why it cannot join, and the proxy goes back to waiting.
+        let stream = TcpStream::connect(proxy.local_addr()).await.unwrap();
+        let mut bot = Bot::new(Leg::tcp(stream, "proxy"));
+        let err = bot
+            .login("Steve", "localhost", 25565, 777)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("could not reach"), "{err}");
+        wait_status(&proxy, Status::Disconnected).await;
+    }
+
+    /// Full session: online-mode client leg (stubbed session server), offline upstream with
+    /// encryption and compression, configuration, play, a command, then the server closes.
+    #[tokio::test]
+    async fn full_session_through_the_listener() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let leg = Leg::tcp(s, "proxy");
+            let fake = fake_upstream(
+                leg,
+                FakeOpts {
+                    encrypt: true,
+                    compression: Some(128),
+                    ..FakeOpts::default()
+                },
+            )
+            .await
+            .unwrap();
+            let mut leg = fake.leg;
+            leg.send(&crate::relay::tests::dimension_registry())
+                .await
+                .unwrap();
+            leg.send(&[ids::configuration::clientbound::FINISH_CONFIGURATION as u8])
+                .await
+                .unwrap();
+            // Wait for the client's acknowledgement before switching to play.
+            loop {
+                let p = leg.recv("ack").await.unwrap();
+                if split_id(&p).unwrap().0 == ids::configuration::serverbound::FINISH_CONFIGURATION
+                {
+                    break;
+                }
+            }
+            leg.send(&crate::relay::tests::login_packet())
+                .await
+                .unwrap();
+            leg.send(
+                &PlayerPosition {
+                    teleport_id: 1,
+                    position: Vec3::new(0.5, 64.0, 0.5),
+                    velocity: Vec3::default(),
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    flags: 0,
+                }
+                .encode(),
+            )
+            .await
+            .unwrap();
+            let mut seen = Vec::new();
+            loop {
+                let p = leg.recv("play").await.unwrap();
+                let (id, _) = split_id(&p).unwrap();
+                seen.push(id);
+                if id == ids::play::serverbound::CHAT_COMMAND {
+                    let c = ChatCommand::decode_exact(&p).unwrap();
+                    assert_eq!(c.command, "time query time");
+                    leg.send(
+                        &SystemChat {
+                            content: crate::packets::Text::literal(
+                                "Clock minecraft:overworld is at 1234 tick(s)",
+                            ),
+                            overlay: false,
+                        }
+                        .encode(),
+                    )
+                    .await
+                    .unwrap();
+                    break;
+                }
+            }
+            // Give the proxy time to collect, then end the session from the server side.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            seen
+        });
+
+        let has_joined: HasJoinedFn = Arc::new(|name, _hash| {
+            Box::pin(async move {
+                Ok(auth::java::Profile {
+                    id: "000000000000000000000000000abcde".into(),
+                    name,
+                })
+            })
+        });
+        let mut cfg = config(addr, true);
+        cfg.allow_identities = vec!["00000000-0000-0000-0000-0000000abcde".into()];
+        let proxy = Proxy::start_with(cfg, None, has_joined).await.unwrap();
+        let stream = TcpStream::connect(proxy.local_addr()).await.unwrap();
+        let mut bot = Bot::new(Leg::tcp(stream, "proxy"));
+        bot.login("Steve", "localhost", 25565, 777).await.unwrap();
+        assert!(
+            bot.leg.inbound.is_encrypted(),
+            "online mode encrypts the client leg"
+        );
+        assert_eq!(bot.leg.inbound.threshold(), None, "client leg uncompressed");
+        let bot_task = tokio::spawn(bot.run());
+
+        wait_status(&proxy, Status::Connected).await;
+        let snap = proxy.snapshot();
+        assert_eq!(snap.player_name.as_deref(), Some("Steve"));
+        // The client answers the teleport itself; position comes from the stream.
+        for _ in 0..100 {
+            if proxy.snapshot().position.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(proxy.snapshot().position, Some(Vec3::new(0.5, 64.0, 0.5)));
+        let r = proxy
+            .run_command("/time query time", Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_eq!(r.success, Some(true));
+        assert_eq!(
+            r.output,
+            vec!["Clock minecraft:overworld is at 1234 tick(s)"]
+        );
+
+        let seen = server.await.unwrap();
+        // The proxy sent nothing of its own but the command: the client's teleport accept
+        // and movement went through, no keep-alive or movement was synthesized.
+        assert!(seen.contains(&ids::play::serverbound::ACCEPT_TELEPORTATION));
+        assert_eq!(
+            seen.iter()
+                .filter(|i| **i == ids::play::serverbound::ACCEPT_TELEPORTATION)
+                .count(),
+            1
+        );
+        wait_status(&proxy, Status::Disconnected).await;
+        assert!(proxy.snapshot().player_name.is_none());
+        let statuses: Vec<Status> = proxy
+            .events()
+            .since(0, 10_000)
+            .into_iter()
+            .filter_map(|s| match s.event {
+                Event::Status { status, .. } => Some(status),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            statuses,
+            vec![
+                Status::WaitingForClient,
+                Status::Connecting,
+                Status::Connected,
+                Status::Disconnected
+            ]
+        );
+        let _ = bot_task.await;
+    }
+}

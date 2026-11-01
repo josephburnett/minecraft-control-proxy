@@ -104,7 +104,7 @@ pub struct EventLog {
 
 impl Default for EventLog {
     fn default() -> Self {
-        EventLog::new(2000)
+        EventLog::new(20_000)
     }
 }
 

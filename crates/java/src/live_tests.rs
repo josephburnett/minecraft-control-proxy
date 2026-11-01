@@ -1,0 +1,342 @@
+//! Integration tests against a live offline-mode server (`MCBRIDGE_JAVA=host:port`), e.g.
+//! `test/compose.yml`'s Java service on 127.0.0.1:25570 (`OPS: mcbridge`). Run with
+//! `cargo test -p mcbridge-java -- --ignored --nocapture`.
+
+use crate::actions::Actions;
+use crate::observe::Observer;
+use crate::relay::{self, PhaseCell};
+use crate::session::{self, ClientAuth, Identity, Leg, UpstreamTarget};
+use crate::testbot::Bot;
+use crate::{Config, Proxy, UpstreamConfig};
+use mccore::{Backend, BlockPos, Event, EventLog, Snapshot, SnapshotStore, World};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+fn server() -> Option<String> {
+    let s = std::env::var("MCBRIDGE_JAVA").ok();
+    if s.is_none() {
+        eprintln!("MCBRIDGE_JAVA not set; skipping live test");
+    }
+    s
+}
+
+async fn wait_for<T>(timeout: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(v) = f() {
+            return Some(v);
+        }
+        if Instant::now() > deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Ground block under the player once the chunk is in the world model.
+async fn wait_ground(
+    snapshot: &impl Fn() -> Snapshot,
+    world: &World,
+    timeout: Duration,
+) -> Option<(BlockPos, mccore::BlockState)> {
+    wait_for(timeout, || {
+        let s = snapshot();
+        let below = s.position?.block_pos().offset(0, -1, 0);
+        world.block_at(&s.dimension, below).map(|b| (below, b))
+    })
+    .await
+}
+
+fn block_changed_at(events: &EventLog, after: u64, pos: BlockPos) -> Option<String> {
+    events
+        .since(after, 10_000)
+        .into_iter()
+        .find_map(|s| match s.event {
+            Event::BlockChanged { pos: p, block } if p == pos => Some(block.to_string()),
+            _ => None,
+        })
+}
+
+async fn commands_and_blocks(
+    run: impl AsyncFn(&str) -> mccore::CommandResult,
+    snapshot: impl Fn() -> Snapshot,
+    world: &World,
+    events: &EventLog,
+) {
+    let t = Instant::now();
+    let (below, ground) = wait_ground(&snapshot, world, Duration::from_secs(20))
+        .await
+        .expect("chunk under the player loaded");
+    eprintln!(
+        "ground under {:?}: {below:?} = {ground} (waited {} ms)",
+        snapshot().position,
+        t.elapsed().as_millis()
+    );
+
+    // 26.3 replaced `daytime` with timelines: the old form is a parse failure now.
+    let r = run("time query daytime").await;
+    eprintln!("time query daytime: {r:?}");
+    assert_eq!(r.success, Some(false), "{r:?}");
+    let r = run("time query time").await;
+    eprintln!("time query time: {r:?}");
+    assert_eq!(r.success, Some(true), "{r:?}");
+    let n: String = r.output[0].chars().filter(char::is_ascii_digit).collect();
+    let ticks: i64 = n.parse().expect("numeric reply");
+    let clock = snapshot().world_time.expect("world clock observed");
+    eprintln!("clock reply {ticks}, observed {clock}");
+    assert!(
+        (ticks - clock).abs() < 100,
+        "observed clock tracks the server"
+    );
+
+    let r = run("nosuchcommand foo").await;
+    eprintln!("unknown command: {r:?}");
+    assert_eq!(r.success, Some(false), "{r:?}");
+
+    let after = events.next_seq().saturating_sub(1);
+    let target = if ground.name == "minecraft:stone" {
+        "dirt"
+    } else {
+        "stone"
+    };
+    let r = run(&format!("setblock ~ ~-1 ~ {target}")).await;
+    eprintln!("setblock: {r:?}");
+    assert_eq!(r.success, Some(true), "{r:?}");
+    let changed = wait_for(Duration::from_secs(5), || {
+        block_changed_at(events, after, below)
+    })
+    .await
+    .expect("BlockChanged under the player");
+    assert_eq!(changed, format!("minecraft:{target}"));
+    assert_eq!(
+        world.block_at(&snapshot().dimension, below).unwrap().name,
+        format!("minecraft:{target}")
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn live_dial_direct() {
+    let Some(addr) = server() else { return };
+    let (host, port) = crate::resolve::resolve_address(&addr).await.unwrap();
+    let started = Instant::now();
+
+    // Bot <-> (in-memory client leg) <-> proxy session code <-> TCP <-> server.
+    let (bot_io, proxy_io) = tokio::io::duplex(1 << 20);
+    let (br, bw) = tokio::io::split(bot_io);
+    let (pr, pw) = tokio::io::split(proxy_io);
+    let mut bot = Bot::new(Leg::new(br, bw, "proxy"));
+    let bot_task = tokio::spawn(async move {
+        let f = bot
+            .login("mcbridge", "localhost", 25565, crate::PROTOCOL_VERSION)
+            .await
+            .unwrap();
+        (bot, f)
+    });
+
+    let mut cleg = Leg::new(pr, pw, "client");
+    let intention = session::read_intention(&mut cleg).await.unwrap();
+    let mut client = session::accept_client(cleg, intention, &ClientAuth::offline())
+        .await
+        .unwrap();
+    let stream = tokio::net::TcpStream::connect((host.as_str(), port))
+        .await
+        .unwrap();
+    let up = Leg::tcp(stream, "server");
+    let target = UpstreamTarget {
+        host: host.clone(),
+        port,
+    };
+    let ready = session::dial_upstream(&mut client, up, &target, &Identity::Offline)
+        .await
+        .unwrap();
+    let (bot, finished) = bot_task.await.unwrap();
+    eprintln!(
+        "login finished as {} {} in {} ms",
+        finished.profile.name,
+        finished.profile.uuid,
+        started.elapsed().as_millis()
+    );
+    assert_eq!(finished.profile.name, "mcbridge");
+    assert_eq!(ready.profile, finished.profile);
+
+    let snapshot = Arc::new(SnapshotStore::new(mccore::Edition::Java));
+    let world = Arc::new(World::new());
+    let events = Arc::new(EventLog::new(100_000));
+    let observer = Arc::new(Observer::new(
+        snapshot.clone(),
+        world.clone(),
+        events.clone(),
+    ));
+    observer.set_profile(ready.profile.uuid, &ready.profile.name);
+    let actions = Actions::new(observer.clone(), events.clone());
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    let phase = Arc::new(PhaseCell::default());
+    actions.attach(tx, phase.clone());
+    let relay = tokio::spawn(relay::run(
+        client.leg,
+        ready.leg,
+        rx,
+        observer.clone(),
+        phase,
+    ));
+    let bot_run = tokio::spawn(bot.run());
+
+    let connected = wait_for(Duration::from_secs(10), || {
+        (snapshot.get().status == mccore::Status::Connected).then_some(())
+    })
+    .await;
+    assert!(connected.is_some(), "reached play");
+    eprintln!("play after {} ms", started.elapsed().as_millis());
+
+    let run = async |c: &str| {
+        let t = Instant::now();
+        let r = actions
+            .run_command(c, Duration::from_secs(3))
+            .await
+            .unwrap();
+        eprintln!("  `{c}` took {} ms", t.elapsed().as_millis());
+        r
+    };
+    commands_and_blocks(run, || snapshot.get(), &world, &events).await;
+
+    let s = snapshot.get();
+    eprintln!(
+        "snapshot: pos {:?} dim {:?} mode {:?} time {:?} health {:?} players {:?} entities {} \
+         inventory {} chunks {} decode errors {} learned {:?}",
+        s.position,
+        s.dimension,
+        s.game_mode,
+        s.world_time,
+        s.health,
+        s.players,
+        s.entities.len(),
+        s.inventory.len(),
+        world.loaded_chunks(&s.dimension).len(),
+        observer.decode_errors(),
+        observer.learned(),
+    );
+    assert_eq!(observer.decode_errors(), 0);
+    assert!(s.players.iter().any(|p| p.name == "mcbridge"));
+    assert!(s.world_time.is_some());
+    bot_run.abort();
+    let end = tokio::time::timeout(Duration::from_secs(5), relay)
+        .await
+        .expect("relay ends when the client goes away")
+        .unwrap();
+    eprintln!("relay end: {end:?}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn live_chain_through_proxy() {
+    let Some(addr) = server() else { return };
+    let config = Config {
+        name: "java-test".into(),
+        listen: "127.0.0.1:0".parse().unwrap(),
+        upstream: UpstreamConfig::Address(addr.clone()),
+        online_mode: false,
+        allow_identities: vec![],
+        offline: true,
+    };
+    let proxy = Proxy::start(config, None).await.unwrap();
+    let listen = proxy.local_addr();
+
+    // Server list ping through the proxy mirrors upstream.
+    let t = Instant::now();
+    let (via_proxy, _) = Proxy::status_query(&listen.to_string()).await.unwrap();
+    let (direct, rtt) = Proxy::status_query(&addr).await.unwrap();
+    eprintln!(
+        "status via proxy {:?} ({} ms), direct rtt {rtt:?}",
+        via_proxy.description_plain(),
+        t.elapsed().as_millis()
+    );
+    assert_eq!(via_proxy.version, direct.version);
+    assert_eq!(via_proxy.description_plain(), direct.description_plain());
+
+    let started = Instant::now();
+    let stream = tokio::net::TcpStream::connect(listen).await.unwrap();
+    let mut bot = Bot::new(Leg::tcp(stream, "proxy"));
+    let f = bot
+        .login(
+            "mcbridge",
+            "localhost",
+            listen.port(),
+            crate::PROTOCOL_VERSION,
+        )
+        .await
+        .unwrap();
+    eprintln!("chain login in {} ms", started.elapsed().as_millis());
+    assert_eq!(f.profile.name, "mcbridge");
+
+    // A second game client is refused while the session is active.
+    let s2 = tokio::net::TcpStream::connect(listen).await.unwrap();
+    let mut bot2 = Bot::new(Leg::tcp(s2, "proxy"));
+    let busy = bot2
+        .login("other", "localhost", listen.port(), crate::PROTOCOL_VERSION)
+        .await;
+    eprintln!("second client: {busy:?}");
+    assert!(format!("{busy:?}").contains("busy"));
+
+    let bot_run = tokio::spawn(bot.run());
+    let events = proxy.events();
+    let connected = wait_for(Duration::from_secs(10), || {
+        (proxy.snapshot().status == mccore::Status::Connected).then_some(())
+    })
+    .await;
+    assert!(connected.is_some());
+    eprintln!("chain play after {} ms", started.elapsed().as_millis());
+
+    let world = proxy.world();
+    let p2 = proxy.clone();
+    let run = async |c: &str| {
+        let t = Instant::now();
+        let r = p2.run_command(c, Duration::from_secs(3)).await.unwrap();
+        eprintln!("  `{c}` took {} ms", t.elapsed().as_millis());
+        r
+    };
+    commands_and_blocks(run, || proxy.snapshot(), &world, &events).await;
+
+    // Chat via tellraw: the bot sees it as system chat.
+    let after = events.next_seq().saturating_sub(1);
+    proxy.send_chat("hello from mcbridge").await.unwrap();
+    let seen = events.since(after, 1000).into_iter().any(|s| {
+        matches!(&s.event, Event::Message { kind, message }
+            if kind == "system" && message == "<mcbridge> hello from mcbridge")
+    });
+    assert!(seen, "tellraw chat echoed");
+
+    let err = proxy
+        .place_block(BlockPos::new(0, 0, 0), &mccore::BlockState::new("stone"))
+        .await;
+    assert!(matches!(err, Err(mccore::Error::Unsupported(_))));
+
+    // Disconnect: the listener stays up and the snapshot resets.
+    bot_run.abort();
+    let reset = wait_for(Duration::from_secs(5), || {
+        (proxy.snapshot().status == mccore::Status::Disconnected).then_some(())
+    })
+    .await;
+    assert!(reset.is_some());
+    assert!(proxy.snapshot().player_name.is_none());
+
+    // And a new session works.
+    let stream = tokio::net::TcpStream::connect(listen).await.unwrap();
+    let mut bot = Bot::new(Leg::tcp(stream, "proxy"));
+    bot.login(
+        "mcbridge",
+        "localhost",
+        listen.port(),
+        crate::PROTOCOL_VERSION,
+    )
+    .await
+    .unwrap();
+    let bot_run = tokio::spawn(bot.run());
+    let again = wait_for(Duration::from_secs(10), || {
+        (proxy.snapshot().status == mccore::Status::Connected).then_some(())
+    })
+    .await;
+    assert!(again.is_some(), "second session reaches play");
+    bot_run.abort();
+    eprintln!("decode errors: {}", proxy.observer().decode_errors());
+}
