@@ -1629,10 +1629,10 @@ mod tests {
         assert_eq!(v["events"][0]["message"], "hi");
         assert_eq!(v["next"], 3);
 
-        // Gap detection after ring-buffer overflow.
+        // Gap detection after ring-buffer overflow (default capacity is 20_000).
         let small = Arc::new(MockBackend::new("s", Edition::Java));
         let t = tools(vec![small.clone()]);
-        for i in 0..2100 {
+        for i in 0..20_100 {
             small.events_ref().push(Event::TimeChanged { time: i });
         }
         let v = t
