@@ -395,15 +395,25 @@ impl Account {
         let deadline = tokio::time::Instant::now() + self.cfg.realm_join_deadline;
         let body = serde_json::to_vec(&json!({"joinIntention": "VANILLA", "pingRegions": []}))
             .expect("static JSON");
+        // Current clients (and cinnabar, Oct 2026) join with POST and a join intention; gophertunnel
+        // 1.63 still uses GET. Try POST first and fall back to GET if the service rejects the method.
+        let mut use_post = true;
         loop {
-            let resp = self
-                .realms_request(
-                    st,
-                    "POST",
-                    &format!("/worlds/{id}/join"),
-                    Some(body.clone()),
-                )
-                .await?;
+            let path = format!("/worlds/{id}/join");
+            let mut resp = if use_post {
+                self.realms_request(st, "POST", &path, Some(body.clone()))
+                    .await?
+            } else {
+                self.realms_request(st, "GET", &path, None).await?
+            };
+            if use_post && matches!(resp.status, 404 | 405) {
+                log::info!(
+                    "bedrock realm join: POST rejected ({}), retrying with GET",
+                    resp.status
+                );
+                use_post = false;
+                resp = self.realms_request(st, "GET", &path, None).await?;
+            }
             if matches!(resp.status, 503 | 277) {
                 let wait = retry_after(&resp).unwrap_or(REALMS_DEFAULT_RETRY);
                 if tokio::time::Instant::now() + wait > deadline {

@@ -595,8 +595,11 @@ impl Session {
         )
         .await
         {
-            // A stale cached device token: mint a new device once and retry.
-            Err(Error::Denied(_)) if self.device.is_some() => {
+            // A stale cached device token: mint a new device once and retry. Account-level
+            // refusals (a known XErr such as "no profile" or "suspended") are not retried: a new
+            // device would not help, and XASD rate-limits device creation, which is why the
+            // device is cached in the first place.
+            Err(Error::Denied(ref msg)) if self.device.is_some() && !msg.contains("(XErr ") => {
                 self.device = None;
                 let device = self.ensure_device(cfg).await?;
                 sisu_authorize(
