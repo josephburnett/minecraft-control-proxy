@@ -13,6 +13,7 @@ name = "bedrock"
 mccore = { workspace = true }
 auth = { workspace = true }
 nethernet = { workspace = true }
+http = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -26,6 +27,8 @@ uuid = "1.29.0"
 getrandom = "0.4.3"
 p384 = { version = "0.14.0", features = ["ecdh", "ecdsa", "pkcs8", "pem"] }
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
+
+[dev-dependencies]
 
 [lints]
 workspace = true

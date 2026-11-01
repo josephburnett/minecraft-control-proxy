@@ -11,10 +11,16 @@
 //! - [`packets`]: packet ids and typed decoders/encoders for the watched and injected set.
 //! - [`chunk`]: LevelChunk / SubChunk decoding into `mccore::world::Section`s, block registry.
 //!
-//! Session layer (to be implemented): `handshake` (listener-side and dialer-side login state
-//! machines), `relay` (hot path), `observe` (packets -> core state), `actions` (CommandRequest,
-//! Text, block placement), `proxy` (Backend impl).
+//! Session layer:
+//! - [`transport`]: the message transport trait (NetherNet connection, in-memory pair).
+//! - [`session`]: legs and the listener-side and dialer-side login handshakes.
+//! - [`relay`]: the two relay tasks (hot path) and packet injection.
+//! - [`observe`]: decoded copies of watched packets -> snapshot, world, events, learned client
+//!   conventions.
+//! - [`actions`]: chat, commands and block placement as the player.
+//! - [`proxy`]: the listener, session lifecycle and the `mccore::Backend` impl.
 
+pub mod actions;
 pub mod batch;
 pub mod chunk;
 pub mod codec;
@@ -22,7 +28,17 @@ pub mod crypto;
 pub mod jwt;
 pub mod login;
 pub mod nbt;
+pub mod observe;
 pub mod packets;
+pub mod proxy;
+pub mod relay;
+pub mod session;
+pub mod transport;
+
+#[cfg(test)]
+mod testutil;
+
+pub use proxy::Proxy;
 
 /// Protocol version constants for the supported release.
 pub mod protocol {
@@ -118,7 +134,6 @@ pub fn parse_status_string(data: &str) -> Option<Status> {
 }
 
 use std::net::SocketAddr;
-use std::sync::Arc;
 
 /// Upstream selection for a Bedrock proxy.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,22 +153,6 @@ pub struct Config {
     pub allow_identities: Vec<String>,
     /// Use an offline (self-signed) login upstream. For offline-mode test servers only.
     pub offline: bool,
-}
-
-pub struct Proxy {
-    _private: (),
-}
-
-impl Proxy {
-    /// Start listening. Returns immediately; sessions are handled in background tasks.
-    pub async fn start(
-        _config: Config,
-        _account: Option<Arc<auth::bedrock::Account>>,
-    ) -> Result<Arc<Proxy>, mccore::Error> {
-        Err(mccore::Error::Unsupported(
-            "bedrock proxy not implemented yet".into(),
-        ))
-    }
 }
 
 #[cfg(test)]

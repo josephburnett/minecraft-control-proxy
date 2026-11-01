@@ -44,9 +44,11 @@
 //!   connecting device's signed-in user. Kept when the proxy's account is the client's account
 //!   (same XUID), cleared otherwise so the server never sees one account's platform ids under
 //!   another account.
-//! - `DeviceOS`: gophertunnel forces Android for authenticated logins because the legacy chain's
-//!   `titleId` is the Android title. Kept by default (the token form does not carry a title id);
-//!   [`UpstreamOptions::device_os`] can override it.
+//! - `DeviceOS` and `GameVersion`: gophertunnel's `setAndroidData` forces Android and the
+//!   protocol's game version for authenticated logins because the legacy chain's `titleId` is the
+//!   Android title. Kept by default; [`UpstreamOptions::device_os`] and
+//!   [`UpstreamOptions::game_version`] override them (the session layer does for online logins).
+//! - `PlayFabId` is always lowercased (gophertunnel lowercases it; PlayFab issues uppercase hex).
 //!
 //! Everything else (skin, device model, device id, language, UI profile, GUI scale, input modes,
 //! self-signed id, client random id, game version, unknown future fields) is forwarded unchanged.
@@ -702,6 +704,9 @@ pub struct UpstreamOptions {
     /// Force `DeviceOS` (gophertunnel forces Android, 1, for chain logins). `None` keeps the
     /// client's value.
     pub device_os: Option<i64>,
+    /// Force `GameVersion` (gophertunnel `setAndroidData` sets it to the protocol's version
+    /// alongside `DeviceOS`). `None` keeps the client's value.
+    pub game_version: Option<String>,
 }
 
 /// Rewrite the identity-bound fields of the connecting client's client data for the upstream
@@ -725,6 +730,11 @@ pub fn upstream_client_data(
     if !proxy.playfab_id.is_empty() {
         m.insert("PlayFabId".into(), Value::String(proxy.playfab_id.clone()));
     }
+    // PlayFab ids are issued as uppercase hex; gophertunnel lowercases them (dial.go) and its
+    // `ClientData.Validate` rejects anything that is not lowercase hex.
+    if let Some(Value::String(id)) = m.get_mut("PlayFabId") {
+        *id = id.to_ascii_lowercase();
+    }
     let same_account = !proxy.xuid.is_empty() && proxy.xuid == client_xuid;
     if !same_account {
         for k in ["PlatformOnlineId", "PlatformOfflineId"] {
@@ -736,6 +746,9 @@ pub fn upstream_client_data(
     }
     if let Some(os) = opts.device_os {
         m.insert("DeviceOS".into(), Value::from(os));
+    }
+    if let Some(v) = &opts.game_version {
+        m.insert("GameVersion".into(), Value::String(v.clone()));
     }
     // The client data JWT must not carry anything that binds to the client's key.
     m.remove("exp");
@@ -1336,6 +1349,7 @@ mod tests {
         let opts = UpstreamOptions {
             server_address: "realm.example.net:19132".into(),
             device_os: None,
+            game_version: None,
         };
         let up = build_upstream_request(&parsed, &proxy_key, &auth, &opts);
         let p2 = parse_request_at(&up, NOW).unwrap();
@@ -1385,6 +1399,56 @@ mod tests {
         let p3 = parse_request_at(&up, jwt::now_unix()).unwrap();
         assert_eq!(p3.identity.display_name, "Steve");
         assert_eq!(p3.client_data_raw["ThirdPartyName"], "Steve");
+    }
+
+    #[test]
+    fn upstream_login_lowercases_playfab_and_forces_android_version() {
+        let client = KeyPair::generate();
+        let service = KeyPair::generate();
+        let token = service_token(&service, &client, NOW);
+        let bytes = encode_token_request_at(&client, &token, None, &sample_client_data(), NOW);
+        let parsed = parse_request_at(&bytes, NOW).unwrap();
+        let proxy_key = KeyPair::generate();
+        let mut id = proxy_identity();
+        id.playfab_id = "FFEEDDCCBBAA9988".into();
+        let auth = UpstreamAuth::Token {
+            token: service_token(&service, &proxy_key, NOW),
+            identity: id,
+            minecraft_chain: None,
+        };
+        let opts = UpstreamOptions {
+            server_address: "example.net:19132".into(),
+            device_os: Some(1),
+            game_version: Some(crate::protocol::GAME_VERSION.into()),
+        };
+        let up = build_upstream_request(&parsed, &proxy_key, &auth, &opts);
+        let p = parse_request_at(&up, NOW).unwrap();
+        assert_eq!(p.client_data_raw["PlayFabId"], "ffeeddccbbaa9988");
+        assert_eq!(p.client_data_raw["DeviceOS"], 1);
+        assert_eq!(
+            p.client_data_raw["GameVersion"],
+            crate::protocol::GAME_VERSION
+        );
+
+        // Without a proxy PlayFab id the client's is kept, still lowercased; no forcing.
+        let mut raw = parsed.client_data_raw.clone();
+        raw.insert("PlayFabId".into(), Value::String("ABCDEF0123456789".into()));
+        raw.insert("GameVersion".into(), Value::String("1.26.61".into()));
+        let mut nopf = proxy_identity();
+        nopf.playfab_id.clear();
+        let m = upstream_client_data(
+            &raw,
+            "",
+            &nopf,
+            &UpstreamOptions {
+                server_address: "x:1".into(),
+                device_os: None,
+                game_version: None,
+            },
+        );
+        assert_eq!(m["PlayFabId"], "abcdef0123456789");
+        assert_eq!(m["GameVersion"], "1.26.61");
+        assert_eq!(m["DeviceOS"], 7);
     }
 
     #[test]

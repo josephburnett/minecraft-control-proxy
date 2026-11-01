@@ -48,6 +48,26 @@ and/or `auth java` completed, log level `debug` for the first run (`--log-level 
       selected it fails with a precondition error and nothing happens in game.
 - [ ] While Claude runs a long `build`, keep moving and placing blocks yourself. Your actions are unaffected.
 
+- [ ] Bedrock: the client leg negotiates "no compression" (`NetworkSettings` algorithm 0xFFFF,
+      threshold 0). The world loads normally; if the client refuses, the log shows it right after
+      `RequestNetworkSettings`.
+- [ ] Bedrock: restart `mcbridge` and rejoin. The game shows no new trust prompt for the proxy
+      (the listener's NetherNet identity key persists in `.auth/bedrock-nethernet-identity.key`).
+- [ ] Bedrock `run_commands` before typing any command in game (default `CommandRequest`: origin
+      `player`, fresh UUID, empty request id, player id 0, version `"latest"`; verified against
+      BDS 1.26.61 only), then type `/time query daytime` in game and run `run_commands` again (now
+      mirroring the client's request id format, player id and version). Both return output. The
+      old Go bridge noted "CommandRequest packets can cause disconnects on Realms": run a command
+      on the Realm and confirm the session survives.
+- [ ] Bedrock `chat` before and after you typed a chat message yourself: other players see it
+      under your name both times (default `Text`: type chat, your name and XUID from your login,
+      no platform chat id, no filtered message; afterwards the client's own values).
+- [ ] Bedrock `place_blocks` after placing one block by hand (so the proxy has seen your client's
+      placement packets). If it fails with "the client places blocks through PlayerAuthInput item
+      interactions", report it: your client uses the PlayerAuthInput form, which the proxy will
+      not inject. Also try it after moving the held stack to another hotbar slot by hand (the
+      held item's stack network id must still be accepted).
+
 ## 5. Failure handling
 
 - [ ] Stop the upstream (leave the Realm offline / stop the test server). The client is disconnected with a

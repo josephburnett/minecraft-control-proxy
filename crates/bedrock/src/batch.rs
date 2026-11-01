@@ -17,6 +17,10 @@
 //!   bits 12-13.
 //!
 //! Decoding keeps packets as slices of one buffer so the relay can forward original bytes.
+//!
+//! NetherNet frames messages itself and encrypts with DTLS, so on NetherNet there is no `0xFE`
+//! header (go-nethernet `Conn.BatchHeader` returns nil) and no Minecraft encryption
+//! (`DisableEncryption`); see [`BatchEncoder::set_header`] / [`BatchDecoder::set_header`].
 
 use crate::codec::{Error, Reader, Result, Writer, invalid};
 use crate::crypto::{Decryptor, Encryptor};
@@ -195,6 +199,8 @@ fn decompress(c: Compression, data: &[u8], limit: usize) -> Result<Vec<u8>> {
 
 /// Outgoing framing state for one leg.
 pub struct BatchEncoder {
+    /// Write the `0xFE` header (false on NetherNet).
+    header: bool,
     /// `None` until `NetworkSettings` has been sent/received on this leg.
     compression: Option<Compression>,
     threshold: usize,
@@ -210,10 +216,16 @@ impl Default for BatchEncoder {
 impl BatchEncoder {
     pub fn new() -> BatchEncoder {
         BatchEncoder {
+            header: true,
             compression: None,
             threshold: 0,
             encryptor: None,
         }
+    }
+
+    /// Whether frames start with the `0xFE` header (default true; false on NetherNet).
+    pub fn set_header(&mut self, on: bool) {
+        self.header = on;
     }
 
     /// Enable compression after `NetworkSettings`. Payloads shorter than `threshold` are sent with
@@ -246,7 +258,10 @@ impl BatchEncoder {
     /// Frame an already length-prefixed payload.
     pub fn encode_payload(&mut self, payload: &[u8]) -> Result<Vec<u8>> {
         let mut out = Vec::with_capacity(payload.len() + 16);
-        out.push(HEADER);
+        let start = usize::from(self.header);
+        if self.header {
+            out.push(HEADER);
+        }
         match self.compression {
             None => out.extend_from_slice(payload),
             Some(c) => {
@@ -264,7 +279,7 @@ impl BatchEncoder {
             }
         }
         if let Some(enc) = &mut self.encryptor {
-            let mut body = out.split_off(1);
+            let mut body = out.split_off(start);
             enc.encrypt(&mut body);
             out.extend_from_slice(&body);
         }
@@ -274,6 +289,7 @@ impl BatchEncoder {
 
 /// Incoming framing state for one leg.
 pub struct BatchDecoder {
+    header: bool,
     compression: bool,
     max_decompressed: usize,
     decryptor: Option<Decryptor>,
@@ -344,10 +360,16 @@ impl Batch {
 impl BatchDecoder {
     pub fn new() -> BatchDecoder {
         BatchDecoder {
+            header: true,
             compression: false,
             max_decompressed: DEFAULT_MAX_DECOMPRESSED,
             decryptor: None,
         }
+    }
+
+    /// Whether frames start with the `0xFE` header (default true; false on NetherNet).
+    pub fn set_header(&mut self, on: bool) {
+        self.header = on;
     }
 
     /// Expect the algorithm byte from now on. Any known algorithm is accepted per batch (the
@@ -369,38 +391,40 @@ impl BatchDecoder {
 
     /// Decode one RakNet payload. Takes ownership so uncompressed batches are not copied.
     pub fn decode(&mut self, mut frame: Vec<u8>) -> Result<Batch> {
+        let h = usize::from(self.header);
         match frame.first() {
             Some(&HEADER) => {}
-            Some(&b) => return invalid(format!("invalid batch header {b:#04x}")),
+            Some(&b) if self.header => return invalid(format!("invalid batch header {b:#04x}")),
+            Some(_) => {}
             None => return invalid("empty batch"),
         }
         let mut end = frame.len();
         if let Some(dec) = &mut self.decryptor {
             let n = dec
-                .decrypt(&mut frame[1..])
+                .decrypt(&mut frame[h..])
                 .map_err(|e| Error::Invalid(e.to_string()))?;
-            end = 1 + n;
+            end = h + n;
         }
         frame.truncate(end);
         if !self.compression {
-            if frame.len() - 1 > self.max_decompressed {
+            if frame.len() - h > self.max_decompressed {
                 return invalid("batch exceeds size limit");
             }
-            return Batch::from_payload(frame, 1, None);
+            return Batch::from_payload(frame, h, None);
         }
-        let Some(&alg) = frame.get(1) else {
+        let Some(&alg) = frame.get(h) else {
             return invalid("missing compression algorithm byte");
         };
         let Some(c) = Compression::from_byte(alg) else {
             return invalid(format!("unknown compression algorithm {alg:#04x}"));
         };
         if c == Compression::None {
-            if frame.len() - 2 > self.max_decompressed {
+            if frame.len() - h - 1 > self.max_decompressed {
                 return invalid("batch exceeds size limit");
             }
-            return Batch::from_payload(frame, 2, Some(c));
+            return Batch::from_payload(frame, h + 1, Some(c));
         }
-        let payload = decompress(c, &frame[2..], self.max_decompressed)?;
+        let payload = decompress(c, &frame[h + 1..], self.max_decompressed)?;
         Batch::from_payload(payload, 0, Some(c))
     }
 }
@@ -551,6 +575,34 @@ mod tests {
         for cut in 0..frame.len() {
             let _ = d.decode(frame[..cut].to_vec());
         }
+    }
+
+    #[test]
+    fn headerless_frames_for_nethernet() {
+        let mut e = BatchEncoder::new();
+        e.set_header(false);
+        let mut d = BatchDecoder::new();
+        d.set_header(false);
+        // Before NetworkSettings: the bare length-prefixed payload (as BDS sends over NetherNet).
+        let frame = e.encode(&[vec![0x8f, 0x01, 1, 0]]).unwrap();
+        assert_eq!(frame, vec![4, 0x8f, 0x01, 1, 0]);
+        assert_eq!(
+            d.decode(frame).unwrap().get(0).unwrap(),
+            &[0x8f, 0x01, 1, 0]
+        );
+        // A first packet whose length byte happens to be 0xFE still decodes.
+        let big = vec![vec![7u8; 0xfe]];
+        let frame = e.encode(&big).unwrap();
+        assert_eq!(frame[0], 0xfe);
+        assert_eq!(d.decode(frame).unwrap().get(0).unwrap(), &big[0][..]);
+        for c in [Compression::Flate, Compression::Snappy, Compression::None] {
+            e.enable_compression(c, 0);
+            d.enable_compression(0);
+            let frame = e.encode(&sample()).unwrap();
+            assert_eq!(frame[0], c.byte());
+            assert_eq!(d.decode(frame).unwrap().len(), 3);
+        }
+        assert!(d.decode(vec![]).is_err());
     }
 
     #[test]
