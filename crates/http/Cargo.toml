@@ -1,0 +1,19 @@
+[package]
+name = "mcbridge-http"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Hand-rolled HTTP/1.1 client over rustls for the few API calls mcbridge makes"
+
+[lib]
+name = "http"
+
+[dependencies]
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+
+[lints]
+workspace = true

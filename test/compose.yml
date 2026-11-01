@@ -1,0 +1,37 @@
+# Offline-mode servers for integration tests. Start with:
+#   docker compose -f test/compose.yml up -d
+# Bedrock: udp 127.0.0.1:19140   Java: tcp 127.0.0.1:25570
+# World data lives in test/data (gitignored).
+services:
+  bedrock:
+    image: itzg/minecraft-bedrock-server:latest
+    environment:
+      EULA: "TRUE"
+      ONLINE_MODE: "false"
+      SERVER_NAME: mcbridge-test
+      GAMEMODE: creative
+      LEVEL_TYPE: FLAT
+      DEFAULT_PLAYER_PERMISSION_LEVEL: operator
+      ALLOW_CHEATS: "true"
+      SERVER_PORT: "19132"
+    ports:
+      - "127.0.0.1:19140:19132/udp"
+    volumes:
+      - ./data/bedrock:/data
+
+  java:
+    image: itzg/minecraft-server:java21
+    environment:
+      EULA: "TRUE"
+      ONLINE_MODE: "false"
+      TYPE: VANILLA
+      VERSION: LATEST
+      MODE: creative
+      LEVEL_TYPE: flat
+      OPS: mcbridge
+      ENFORCE_SECURE_PROFILE: "false"
+      MEMORY: 1G
+    ports:
+      - "127.0.0.1:25570:25565"
+    volumes:
+      - ./data/java:/data

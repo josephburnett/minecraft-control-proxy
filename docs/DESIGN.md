@@ -1,0 +1,246 @@
+# mcbridge design
+
+A Minecraft proxy that is also an MCP server. A player connects their normal game client to the proxy; the
+proxy connects to the real server (a Bedrock Realm, a Java Realm, or any server by address). Claude talks to
+the proxy over MCP and can observe everything that flows through it and act as the player.
+
+Hard requirements, in priority order:
+
+1. **Unaltered streams.** Every packet from the client is delivered to the server byte-for-byte, and vice
+   versa, unless the change is the explicit purpose of an action. Observation never mutates.
+2. **Faithful injection.** Anything the proxy injects must be indistinguishable from what the real client would
+   send: same packet types, same field values, same ordering constraints. Nothing is "approximately right".
+3. **Low latency.** No flush timers, no batching delays. A received batch is decoded, observed and forwarded
+   immediately. Per-packet work on the hot path is a type-id peek and, for a small watched set, a decode.
+4. **Rust only, minimal dependencies.** See [Dependency policy](#dependency-policy).
+
+Both editions are supported through one edition-agnostic core.
+
+## Repository layout
+
+```
+Cargo.toml                workspace
+rust-toolchain.toml       stable
+crates/
+  core/                   edition-agnostic model: events, world, snapshot, Backend trait, MCP tools, build compiler
+  mcp/                    JSON-RPC 2.0 + MCP over stdio (hand-rolled)
+  http/                   HTTP/1.1 client over rustls, URL parsing, JSON helpers (hand-rolled)
+  auth/                   Microsoft Live / Xbox Live / XSTS, Bedrock multiplayer token + Realms API,
+                          Java minecraftservices + session server + Realms API, token caches
+  raknet/                 RakNet over UDP (hand-rolled, tokio)
+  bedrock/                Bedrock protocol: framing, compression, encryption, login, relay, decoders, Backend
+  java/                   Java protocol: framing, compression, encryption, login, relay, decoders, Backend
+  mcbridge/               binary: config, CLI, wiring, logging
+test/                     docker compose for offline Bedrock and Java servers used by integration tests
+docs/                     this file, VERIFY.md (manual checklist), protocol notes per crate
+```
+
+## Process model
+
+`mcbridge serve` is started by Claude Code from `.mcp.json`. stdin/stdout carry MCP. Logs go to a file
+(never stdout). The process runs one or more **proxies** from the config file, each with an edition, a listen
+address and an upstream. Each proxy accepts one game client at a time and keeps its listener open across
+sessions.
+
+```
+                    MCP (stdio)
+  Claude Code  <------------------>  mcbridge
+                                      |  core: EventLog, World, Snapshot, tools
+                                      |
+                 +--------------------+--------------------+
+                 |                                         |
+          bedrock::Proxy                             java::Proxy
+      listener (RakNet)   dialer (RakNet)       listener (TCP)   dialer (TCP)
+             ^                   |                    ^                |
+     Bedrock client         Realm / BDS         Java client       Java server / Realm
+```
+
+## Relay model (both editions)
+
+The proxy terminates encryption on both legs, so it must complete the login handshake with each side itself.
+Everything after login is relayed raw.
+
+**Lockstep handshake.** When a game client connects, the proxy immediately dials upstream. Each leg completes
+only the part of the handshake that is cryptographically bound to the proxy:
+
+- Bedrock: `RequestNetworkSettings` / `NetworkSettings`, `Login`, `ServerToClientHandshake`,
+  `ClientToServerHandshake`, `PlayStatus(LoginSuccess)`.
+- Java: `Handshake`, `LoginStart`, `EncryptionRequest`/`EncryptionResponse`, `SetCompression`,
+  `LoginSuccess`, `LoginAcknowledged`.
+
+From there on (Bedrock: `ResourcePacksInfo` onward; Java: the configuration phase onward) packets flow raw in
+both directions. The proxy does not construct `StartGame`, resource pack flows, registries or anything else; it
+only observes them. The proxy's own login to upstream reuses the connecting client's client data (skin,
+device model, language, UI profile, GUI scale and so on) so the server sees the same client it would have seen
+directly; only identity-bound fields (keys, server address, identity token) are the proxy's.
+
+**Hot path.** Per direction, one task:
+
+```
+recv frame -> decrypt -> decompress -> split into packets
+  for each packet: peek id; if watched -> decode a *copy* into state (never mutate the original)
+  -> recompress for the other leg -> encrypt -> send now
+```
+
+Packet bytes forwarded are the original slices. Compression and encryption are per leg, so re-framing is
+unavoidable, but the packet payloads are identical. There is no flush timer anywhere. The client leg may be
+negotiated to "no compression" when the client allows it; the upstream leg uses whatever the server dictates.
+
+**Injection.** Actions put packets onto a per-proxy injection channel consumed by the client-to-server task,
+so injected packets serialize with the client's own packets and go out in their own batch immediately. The
+reverse channel exists for server-to-client injection (used only for things like local status text, off by
+default).
+
+**Faithful actions.** The proxy learns how the real client does things by watching it. Concretely:
+
+- Commands are `CommandRequest` (Bedrock) / `chat_command` (Java) with the same origin, request-id format and
+  version the real client uses, learned from the client's own command packets when available and otherwise
+  from documented defaults for the current client version. Chat-prefixed slash commands are never used.
+- Bedrock block placement reproduces the client's full sequence as observed from the real client (see the
+  Go bridge at git commit `3b58ea7` for the sequence that was observed in early 2026: `PlayerAction
+  StartItemUseOn`, `InventoryTransaction UseItem ClickBlock`, `InventoryTransaction UseItem ClickAir`,
+  `PlayerAction StopItemUseOn`), with real values: the player's actual selected hotbar slot and held item,
+  the real runtime id of the clicked block from the world model, and the player's current position. If the
+  prerequisites are not satisfied (wrong held item, no adjacent block) the action fails with a clear error
+  instead of sending something invalid.
+- The proxy never synthesizes movement. There is no keep-alive loop; the real client keeps the session alive.
+
+## Edition-agnostic core (`crates/core`)
+
+- **Types**: `Edition`, `Dimension`, `BlockPos`, `Vec3`, `BlockState { name, properties }`, `Entity`,
+  `PlayerInfo`, `ItemStack`.
+- **EventLog**: ring buffer of `Stamped { seq, time, event }` plus a notifier for long-polling. Events:
+  connection state, chat, command output, position/dimension changes, players joining/leaving, block changes,
+  chunk loads, entities, health, time, titles, deaths, inventory changes.
+- **World**: block storage keyed by `(dimension, chunk x, chunk z)` with paletted 16x16x16 sections. Queries:
+  block at, region iteration with run-length output, find blocks by name within a radius, highest block at
+  (x, z). Bedrock fills it from `LevelChunk`/`SubChunk` and `UpdateBlock`; Java from `chunk_data` and
+  `block_update`/`multi_block_update` through a block-state registry.
+- **Snapshot**: position, rotation, dimension, health, game mode, players, entities, inventory, world time,
+  connection status. Built from decoded packets.
+- **Backend trait**: `edition()`, `snapshot()`, `world()`, `events()`, `send_chat`, `run_command`,
+  `place_block`. Each edition implements it. Unsupported operations return `Error::Unsupported`.
+- **Tools** (the MCP surface, see below) and the **build compiler** that turns shapes into minimal command
+  sequences.
+
+## MCP tools
+
+Designed for three goals: run sequences of commands, build large things quickly, navigate the world.
+
+| Tool | Purpose |
+|---|---|
+| `status` | Connection state per proxy, player identity, position, dimension, health, game mode, server. |
+| `run_commands` | Execute an ordered list of commands as the player. Returns per-command output, success and timing. Options: `stop_on_error`, `delay_ms`, `target` (which proxy). |
+| `build` | Compile a structure into the fewest `/fill`, `/setblock` and `/clone` commands and execute them. Input: shapes (`box`, `hollow_box`, `sphere`, `cylinder`, `line`, `plane`) and explicit block lists. Options: dry run, verify against the world model after building, rate limit. |
+| `place_blocks` | Faithful client-packet block placement for detail work (Bedrock). |
+| `blocks` | World queries: `at`, `region` (run-length encoded), `find` (by name, radius), `surface` (highest block). |
+| `teleport` | Teleport the player (a `/tp` through `run_commands` semantics with position confirmation from the stream). |
+| `players` | Online players. |
+| `entities` | Nearby tracked entities with positions. |
+| `inventory` | Player inventory and selected slot. |
+| `chat` | Send a chat message as the player. |
+| `events` | Poll the event log from a sequence number with optional long-poll wait. |
+
+Every tool takes an optional `target` naming a proxy from the config when more than one is running; with one
+proxy it is omitted.
+
+## Bedrock specifics (`crates/raknet`, `crates/bedrock`)
+
+- RakNet: offline ping/pong (status), open connection 1/2, MTU negotiation, frame sets, reliability
+  (reliable ordered for game data), split packets, ACK/NACK, connected ping/pong, disconnect. Reference:
+  go-raknet. Immediate send on write; no tick-based flush.
+- Framing: `0xFE` game packet header, batch of length-prefixed packets, compression (none/zlib raw/snappy as
+  negotiated by `NetworkSettings`), encryption (AES-256-CTR with the Bedrock IV construction and the 8-byte
+  SHA-256 trailer). Reference: gophertunnel `minecraft/conn.go`.
+- Login: current binary connection request carrying a service-issued multiplayer token bound to a P-384 key,
+  plus client data JWT. Offline (self-signed) login for offline-mode servers used in tests. Reference:
+  gophertunnel `minecraft/protocol/login`, `dial.go`, `listener.go`.
+- Protocol version: track the current release. gophertunnel 1.63.0 is protocol 2225 / 1.26.60; Mojang's
+  docs at https://mojang.github.io/bedrock-protocol-docs/latest/ document packets by name. The proxy accepts
+  the client's declared protocol and presents the same to upstream.
+- Watched packets (decode-on-demand): `StartGame` (runtime ids, palettes), `PlayerAuthInput` (position,
+  hotbar/interaction observation), `MovePlayer`, `ChangeDimension`, `Text`, `CommandRequest` (learn origin),
+  `CommandOutput`, `PlayerList`, `AddPlayer`, `AddActor`, `RemoveActor`, `MoveActorAbsolute/Delta`,
+  `SetTime`, `UpdateAttributes`, `SetHealth`, `InventoryContent`, `InventorySlot`, `MobEquipment`,
+  `PlayerHotbar`, `UpdateBlock`, `LevelChunk`, `SubChunk`, `SetTitle`, `Respawn`, `Disconnect`.
+- Upstream resolution: Realm invite code -> Realms API -> address. If the API returns a NetherNet id instead
+  of host:port, the proxy reports it as an error; NetherNet is out of scope for now.
+
+## Java specifics (`crates/java`)
+
+- Transport: TCP, VarInt-length frames, zlib compression above threshold, AES-128-CFB8 encryption.
+- States: handshake, login, configuration, play. Login to upstream with the proxy's account: Microsoft ->
+  XBL -> XSTS (`rp://api.minecraftservices.com/`) -> `login_with_xbox` -> profile; session server `join`
+  during encryption. The client leg verifies the connecting player through the session server when
+  `online_mode` is set, otherwise accepts offline.
+- Protocol version: Java 26.3 is protocol 777 (2026-09-15). The client's declared protocol is forwarded as is.
+- Chat signing: commands without signed arguments use the unsigned `chat_command` packet. Chat as the player
+  is sent as `/tellraw @a` through a command so it never conflicts with the client's signed chat session.
+- Watched packets: `login`/`respawn` (dimension), `player_position` (both directions), `system_chat`,
+  `player_chat`, `disguised_chat`, `player_info_update/remove`, `spawn_entity`, `remove_entities`,
+  `entity_position*`/`teleport_entity`, `update_time`, `set_health`, `container_set_content/slot`,
+  `set_held_slot`, `block_update`, `section_blocks_update`, `level_chunk_with_light`, `forget_level_chunk`,
+  `set_title_text`, `disconnect`, plus the client's `chat_command` to learn conventions.
+- Block state registry: Java does not send block state names over the wire. A generated data file for the
+  supported version lives in `crates/java/data/` with its provenance documented; chunk decoding without it
+  degrades to numeric state ids.
+
+## Authentication (`crates/auth`)
+
+- Microsoft Live device-code flow with the Minecraft client ids used by each edition, token cache as JSON
+  under `.auth/` (gitignored, mode 0600), silent refresh.
+- Xbox Live user token and XSTS for the relying parties each edition needs. Bedrock additionally needs the
+  device/title (SISU) flow to obtain the multiplayer token from PlayFab and minecraft-services for the
+  proxy's P-384 key. Reference: gophertunnel `minecraft/auth`, go-xsapi, go-playfab.
+- Realms: Bedrock `pocket.realms.minecraft.net` (realm by invite, join), Java `pc.realms.minecraft.net`
+  (`sid` cookie `token:<access>:<uuid>`, `GET /worlds/v1/<id>/join/pc`). Both retry on 503 while a Realm
+  starts.
+
+## Configuration
+
+`mcbridge.json` in the working directory (path overridable with `--config`):
+
+```json
+{
+  "log": "mcbridge.log",
+  "proxies": [
+    { "name": "realm", "edition": "bedrock", "listen": "127.0.0.1:19132",
+      "upstream": { "realm_invite_file": ".realm-invite" }, "allow_identities": ["<xuid>"] },
+    { "name": "java", "edition": "java", "listen": "127.0.0.1:25565",
+      "upstream": { "address": "play.example.net:25565" }, "online_mode": true }
+  ]
+}
+```
+
+Listeners default to loopback. Binding elsewhere requires `allow_identities` so only the configured accounts
+can use the proxy's upstream identity.
+
+Subcommands: `serve` (default, MCP on stdio), `auth <edition>` (interactive device-code login),
+`realms <edition>` (list reachable Realms), `ping <edition> <address>` (status query).
+
+## Dependency policy
+
+Hand-rolled: RakNet, MCP/JSON-RPC, HTTP/1.1 client, JWT, both game protocols, TOML-free JSON config.
+
+Allowed crates: `tokio`, `serde`, `serde_json`, `log`; TLS: `rustls`, `tokio-rustls`, `webpki-roots`;
+RustCrypto: `aes`, `ctr`, `cfb8`, `sha1`, `sha2`, `hmac`, `p384`, `ecdsa`, `elliptic-curve`, `rsa`,
+`rand_core`/`getrandom`; encoding: `base64`, `flate2` (rust backend), `snap`, `uuid`. Anything else needs a
+one-line justification in this section.
+
+## Testing strategy
+
+- Unit tests in every crate; protocol codecs round-trip against byte fixtures captured from documentation and
+  from the Go reference where available.
+- Integration tests (`cargo test --features integration`) run against offline-mode servers from
+  `test/compose.yml` (`itzg/minecraft-bedrock-server`, `itzg/minecraft-server`). They exercise the dialer
+  directly, and the listener by chaining our own dialer -> proxy -> server.
+- Real clients and real Realms can only be verified by Joe. `docs/VERIFY.md` is the checklist.
+- `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` must pass.
+
+## Reference material
+
+- gophertunnel v1.63.0 and its deps (go-xsapi, go-playfab, go-oidc) and go-raknet v1.15.2: in the Go module
+  cache under `~/go/pkg/mod/github.com/` (MIT). Read for behaviour; port, do not paste. Credit in README.
+- Mojang Bedrock protocol docs: https://mojang.github.io/bedrock-protocol-docs/latest/
+- Java protocol: https://minecraft.wiki/w/Java_Edition_protocol and sub-pages (wiki.vg merged there).
+- Realms APIs: https://minecraft.wiki/w/Realms_API and gophertunnel `minecraft/realms`.

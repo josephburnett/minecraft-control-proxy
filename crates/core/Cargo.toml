@@ -1,0 +1,19 @@
+[package]
+name = "mcbridge-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Edition-agnostic model, event log, world, Backend trait and MCP tools for mcbridge"
+
+[lib]
+name = "core"
+
+[dependencies]
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+
+[lints]
+workspace = true

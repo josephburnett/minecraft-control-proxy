@@ -1,25 +1,11 @@
-# Environment files with secrets
-.env
+# Build
+/target
+
+# Secrets and local state
+.auth/
 .realm-invite
 .realm-token
-
-# Node modules
-node_modules/
-
-# Test coverage
-coverage/
-
-# Compiled binaries
-bridge/bridge
-pack-builder/pack-builder
-
-# Output folder contents (but keep .mcpack for download)
-output/*
-!output/*.mcpack
-
-# Logs
 *.log
 
-# OS files
-.DS_Store
-Thumbs.db
+# Integration test server data
+/test/data/

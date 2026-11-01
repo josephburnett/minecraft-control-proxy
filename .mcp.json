@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "minecraft": {
-      "command": "bridge/bridge",
-      "args": [],
+      "command": "target/release/mcbridge",
+      "args": ["serve", "--config", "mcbridge.json"],
       "env": {}
     }
   }

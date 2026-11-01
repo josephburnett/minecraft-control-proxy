@@ -1,41 +1,46 @@
-# Minecraft Realm Bridge
+# mcbridge
 
-MCP server + Bedrock proxy for controlling a Minecraft Realm from Claude Code.
+A Minecraft proxy that is also an MCP server. You play normally through it; Claude observes the same stream
+and acts as you: runs command sequences, builds large structures, teleports, reads the world.
 
-## Setup
+Supports Bedrock Edition (Realms over RakNet, or any server) and Java Edition (Realms or any server).
+Written in Rust with minimal dependencies. See [docs/DESIGN.md](docs/DESIGN.md).
 
-1. Create `.realm-invite` with your Realm invite code
-2. Authenticate with Xbox Live (opens browser, run once):
-   ```
-   make auth
-   ```
-3. `.mcp.json` is already configured — restart Claude Code and the bridge starts automatically
+## Status
 
-## Behavior Pack
+Under construction. The design is final; the crates are being implemented.
 
-The `behavior_pack/` directory contains scripts that run on the Realm. Build and import via Minecraft:
+## Build
 
 ```
-make pack
+cargo build --release
 ```
 
-This creates a `.mcpack` file in `output/` that can be imported by double-clicking.
+## Configure
 
-## Testing
+Create `mcbridge.json` (see `docs/DESIGN.md` for all fields):
+
+```json
+{
+  "log": "mcbridge.log",
+  "proxies": [
+    { "name": "realm", "edition": "bedrock", "listen": "127.0.0.1:19132",
+      "upstream": { "realm_invite_file": ".realm-invite" } }
+  ]
+}
+```
+
+Sign in once per edition (device-code flow, prints a URL and code):
 
 ```
-make test
+target/release/mcbridge auth bedrock
 ```
 
-## File Structure
+`.mcp.json` starts `mcbridge serve` for Claude Code. Point your game client at the listen address.
 
-```
-minecraft-server/
-├── .mcp.json             # MCP server config (auto-starts bridge)
-├── Makefile              # auth, mcp, pack, test
-├── bridge/               # MCP server + Bedrock proxy (Go)
-├── pack-builder/         # .mcpack builder (Go)
-├── behavior_pack/        # Realm behavior pack (JS + mcfunctions)
-├── tests/                # Vitest tests for behavior pack
-└── output/               # Built .mcpack files
-```
+## Credits
+
+Protocol behaviour was ported with reference to [gophertunnel](https://github.com/Sandertv/gophertunnel) and
+[go-raknet](https://github.com/Sandertv/go-raknet) (MIT), Mojang's
+[Bedrock protocol docs](https://mojang.github.io/bedrock-protocol-docs/latest/) and the
+[Minecraft Wiki](https://minecraft.wiki/w/Java_Edition_protocol).

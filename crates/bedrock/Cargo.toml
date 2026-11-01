@@ -1,0 +1,22 @@
+[package]
+name = "mcbridge-bedrock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Minecraft Bedrock Edition protocol, proxy relay and Backend implementation"
+
+[lib]
+name = "bedrock"
+
+[dependencies]
+core = { workspace = true }
+auth = { workspace = true }
+raknet = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+
+[lints]
+workspace = true
