@@ -8,12 +8,15 @@
 //!     { "name": "realm", "edition": "bedrock", "listen": "127.0.0.1:19132",
 //!       "upstream": { "realm_invite_file": ".realm-invite" }, "allow_identities": ["<xuid>"] },
 //!     { "name": "java", "edition": "java", "listen": "127.0.0.1:25565",
-//!       "upstream": { "address": "play.example.net:25565" }, "online_mode": true }
+//!       "upstream": { "address": "play.example.net:25565" }, "online_mode": true,
+//!       "account": "kid" }
 //!   ]
 //! }
 //! ```
 //!
-//! Relative paths are resolved against the config file's directory.
+//! Relative paths are resolved against the config file's directory. `account` names the cached
+//! sign-in a proxy uses (`mcbridge auth <edition> --account <name>`); proxies without it share the
+//! edition's default sign-in. Tokens live in `<auth_dir>/<account>/`.
 
 use mccore::Edition;
 use serde::Deserialize;
@@ -45,6 +48,8 @@ struct RawProxy {
     online_mode: Option<bool>,
     #[serde(default)]
     offline: bool,
+    #[serde(default)]
+    account: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -83,6 +88,8 @@ pub struct ProxyConfig {
     pub online_mode: bool,
     /// Log in upstream without an account (offline-mode test servers only).
     pub offline: bool,
+    /// Named sign-in to use upstream; `None` is the edition's default cache.
+    pub account: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +116,14 @@ fn resolve(base: &Path, p: &str) -> PathBuf {
 }
 
 impl Config {
+    /// Token cache directory for a named sign-in (`<auth_dir>/<account>`), or the default.
+    pub fn cache_dir(&self, account: Option<&str>) -> PathBuf {
+        match account {
+            Some(a) => self.auth_dir.join(a),
+            None => self.auth_dir.clone(),
+        }
+    }
+
     /// Defaults used by commands that run without a config file.
     pub fn without_file(base: &Path) -> Config {
         Config {
@@ -251,6 +266,20 @@ impl Config {
                     )));
                 }
             }
+            let account = match p.account.as_deref().map(str::trim) {
+                None | Some("") => None,
+                Some(a) => {
+                    if !a
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                    {
+                        return Err(ctx(format!(
+                            "account {a:?} may only contain letters, digits, '-' and '_'"
+                        )));
+                    }
+                    Some(a.to_string())
+                }
+            };
             proxies.push(ProxyConfig {
                 name,
                 edition: p.edition,
@@ -259,6 +288,7 @@ impl Config {
                 allow_identities,
                 online_mode,
                 offline: p.offline,
+                account,
             });
         }
         Ok(Config {
@@ -363,8 +393,14 @@ mod tests {
             ]}"#,
         )
         .unwrap();
-        assert_eq!(c.proxies[0].listen, "127.0.0.1:19132".parse().unwrap());
-        assert_eq!(c.proxies[1].listen, "127.0.0.1:25565".parse().unwrap());
+        assert_eq!(
+            c.proxies[0].listen,
+            "127.0.0.1:19132".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            c.proxies[1].listen,
+            "127.0.0.1:25565".parse::<SocketAddr>().unwrap()
+        );
         assert_eq!(c.proxies[0].upstream, Upstream::RealmInvite("ABC".into()));
         assert_eq!(
             c.proxies[0].bedrock().unwrap().upstream,

@@ -8,8 +8,12 @@ use mccore::{
     Status, World,
 };
 use serde_json::json;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// File under the auth directory holding the Bedrock listener's persistent NetherNet identity key.
+pub const BEDROCK_IDENTITY_KEY_FILE: &str = "bedrock-nethernet-identity.key";
 
 /// Stand-in backend for a proxy that could not start. `status` shows it as disconnected with
 /// the reason in a note; every action fails with that reason.
@@ -19,8 +23,6 @@ pub struct Unavailable {
     reason: String,
     world: Arc<World>,
     events: Arc<EventLog>,
-    /// Keeps a started proxy alive when it could not be used as a backend.
-    _keep: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 impl Unavailable {
@@ -31,7 +33,6 @@ impl Unavailable {
             reason: reason.into(),
             world: Arc::new(World::new()),
             events: Arc::new(EventLog::new(16)),
-            _keep: None,
         }
     }
 
@@ -83,44 +84,8 @@ impl Backend for Unavailable {
     }
 }
 
-// The protocol crates' `Proxy` types are meant to implement `mccore::Backend`, but the stubs this
-// binary was written against do not yet. Autoref-based dispatch picks the `Backend` impl when it
-// exists and otherwise falls back to an `Unavailable` stand-in, so this compiles both before and
-// after those crates land. Once both proxies implement `Backend`, replace with a plain coercion.
-pub struct Started<P>(pub Arc<P>, pub String, pub Edition);
-
-// Exactly one of the two traits is used, depending on whether the proxies implement Backend.
-#[allow(dead_code)]
-pub trait IntoBackend {
-    fn to_backend(&self) -> Arc<dyn Backend>;
-}
-
-impl<P: Backend + 'static> IntoBackend for Started<P> {
-    fn to_backend(&self) -> Arc<dyn Backend> {
-        self.0.clone()
-    }
-}
-
-#[allow(dead_code)]
-pub trait IntoBackendFallback {
-    fn to_backend(&self) -> Arc<dyn Backend>;
-}
-
-impl<P: Send + Sync + 'static> IntoBackendFallback for &Started<P> {
-    fn to_backend(&self) -> Arc<dyn Backend> {
-        let mut u = Unavailable::new(
-            &self.1,
-            self.2,
-            "this build's proxy does not implement the Backend trait yet",
-        );
-        u._keep = Some(Box::new(self.0.clone()));
-        Arc::new(u)
-    }
-}
-
-/// Account sign-in state for one edition.
+/// Account sign-in state for one (edition, account name) pair.
 enum Account<A> {
-    NotNeeded,
     Ready(Arc<A>),
     /// Interactive sign-in needed; carries the user-facing hint.
     Required(String),
@@ -136,54 +101,104 @@ impl<A> Account<A> {
     }
 }
 
-fn classify<A>(edition: Edition, r: Result<A, auth::Error>) -> Account<A> {
+fn classify<A>(edition: Edition, account: Option<&str>, r: Result<A, auth::Error>) -> Account<A> {
+    let label = match account {
+        Some(a) => format!("{edition} account {a:?}"),
+        None => format!("{edition} account"),
+    };
     match r {
         Ok(a) => {
-            log::info!("{edition} account signed in from cache");
+            log::info!("{label} signed in from cache");
             Account::Ready(Arc::new(a))
         }
         Err(auth::Error::InteractionRequired { .. }) => {
+            let cmd = match account {
+                Some(a) => format!("mcbridge auth {edition} --account {a}"),
+                None => format!("mcbridge auth {edition}"),
+            };
             let hint = format!(
-                "no cached {edition} sign-in; run `mcbridge auth {edition}` in a terminal, then restart the MCP server"
+                "no cached sign-in for the {label}; run `{cmd}` in a terminal, then restart the MCP server"
             );
             log::error!("{hint}");
             Account::Required(hint)
         }
         Err(e) => {
-            log::error!("{edition} sign-in failed: {e}");
+            log::error!("{label} sign-in failed: {e}");
             Account::Failed(e.to_string())
         }
     }
 }
 
-fn needs_account(config: &Config, edition: Edition) -> bool {
-    config
-        .proxies
-        .iter()
-        .any(|p| p.edition == edition && !p.offline)
+/// Cached sign-ins, keyed by account name, for the editions the config needs.
+struct Accounts {
+    bedrock: HashMap<Option<String>, Account<auth::bedrock::Account>>,
+    java: HashMap<Option<String>, Account<auth::java::Account>>,
 }
 
-/// Notes `status` reports for a proxy, from the sign-in state.
-fn auth_notes<A>(tools: &Tools, p: &ProxyConfig, account: &Account<A>) {
-    if p.offline {
-        return;
+impl Accounts {
+    /// Sign in (cache only, never prompting) for every distinct account the proxies reference.
+    async fn sign_in(config: &Config) -> Accounts {
+        let mut accounts = Accounts {
+            bedrock: HashMap::new(),
+            java: HashMap::new(),
+        };
+        for p in config.proxies.iter().filter(|p| !p.offline) {
+            let cache = auth::CacheDir(config.cache_dir(p.account.as_deref()));
+            match p.edition {
+                Edition::Bedrock => {
+                    if !accounts.bedrock.contains_key(&p.account) {
+                        let r = auth::bedrock::Account::login(&cache, None).await;
+                        accounts.bedrock.insert(
+                            p.account.clone(),
+                            classify(p.edition, p.account.as_deref(), r),
+                        );
+                    }
+                }
+                Edition::Java => {
+                    if !accounts.java.contains_key(&p.account) {
+                        let r = auth::java::Account::login(&cache, None).await;
+                        accounts.java.insert(
+                            p.account.clone(),
+                            classify(p.edition, p.account.as_deref(), r),
+                        );
+                    }
+                }
+            }
+        }
+        accounts
     }
-    match account {
-        Account::Required(hint) => {
+
+    /// Notes `status` reports for a proxy, from its sign-in state.
+    fn notes(&self, tools: &Tools, p: &ProxyConfig) {
+        if p.offline {
+            return;
+        }
+        let (required, failed) = match p.edition {
+            Edition::Bedrock => match self.bedrock.get(&p.account) {
+                Some(Account::Required(h)) => (Some(h.clone()), None),
+                Some(Account::Failed(e)) => (None, Some(e.clone())),
+                _ => (None, None),
+            },
+            Edition::Java => match self.java.get(&p.account) {
+                Some(Account::Required(h)) => (Some(h.clone()), None),
+                Some(Account::Failed(e)) => (None, Some(e.clone())),
+                _ => (None, None),
+            },
+        };
+        if let Some(hint) = required {
             tools.set_note(&p.name, "auth_required", json!(true));
             tools.set_note(&p.name, "auth_hint", json!(hint));
         }
-        Account::Failed(e) => tools.set_note(&p.name, "auth_error", json!(e)),
-        Account::NotNeeded | Account::Ready(_) => {}
+        if let Some(e) = failed {
+            tools.set_note(&p.name, "auth_error", json!(e));
+        }
     }
 }
 
-// The explicit borrow selects between the two dispatch traits above.
-#[allow(clippy::needless_borrow)]
 async fn start_proxy(
+    config: &Config,
     p: &ProxyConfig,
-    bedrock_account: &Account<auth::bedrock::Account>,
-    java_account: &Account<auth::java::Account>,
+    accounts: &Accounts,
 ) -> Result<Arc<dyn Backend>, String> {
     match p.edition {
         Edition::Bedrock => {
@@ -191,48 +206,38 @@ async fn start_proxy(
             let account = if p.offline {
                 None
             } else {
-                bedrock_account.get()
+                accounts.bedrock.get(&p.account).and_then(Account::get)
             };
-            let proxy = bedrock::Proxy::start(cfg, account)
+            let options = bedrock::proxy::ProxyOptions {
+                identity_key_file: Some(config.auth_dir.join(BEDROCK_IDENTITY_KEY_FILE)),
+            };
+            let proxy = bedrock::Proxy::start_with(cfg, account, options)
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok((&Started(proxy, p.name.clone(), p.edition)).to_backend())
+            Ok(proxy)
         }
         Edition::Java => {
             let cfg = p.java()?;
-            let account = if p.offline { None } else { java_account.get() };
+            let account = if p.offline {
+                None
+            } else {
+                accounts.java.get(&p.account).and_then(Account::get)
+            };
             let proxy = java::Proxy::start(cfg, account)
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok((&Started(proxy, p.name.clone(), p.edition)).to_backend())
+            Ok(proxy)
         }
     }
 }
 
 /// Build the tool layer: sign in (cache only), start every proxy, attach status notes.
 pub async fn start(config: &Config) -> Tools {
-    let cache = auth::CacheDir(config.auth_dir.clone());
-    let bedrock_account = if needs_account(config, Edition::Bedrock) {
-        classify(
-            Edition::Bedrock,
-            auth::bedrock::Account::login(&cache, None).await,
-        )
-    } else {
-        Account::NotNeeded
-    };
-    let java_account = if needs_account(config, Edition::Java) {
-        classify(
-            Edition::Java,
-            auth::java::Account::login(&cache, None).await,
-        )
-    } else {
-        Account::NotNeeded
-    };
-
+    let accounts = Accounts::sign_in(config).await;
     let mut backends: Vec<Arc<dyn Backend>> = Vec::new();
     let mut start_errors = Vec::new();
     for p in &config.proxies {
-        match start_proxy(p, &bedrock_account, &java_account).await {
+        match start_proxy(config, p, &accounts).await {
             Ok(b) => {
                 log::info!("proxy {} ({}) listening on {}", p.name, p.edition, p.listen);
                 backends.push(b);
@@ -246,11 +251,11 @@ pub async fn start(config: &Config) -> Tools {
     }
     let tools = Tools::new(backends);
     for p in &config.proxies {
-        match p.edition {
-            Edition::Bedrock => auth_notes(&tools, p, &bedrock_account),
-            Edition::Java => auth_notes(&tools, p, &java_account),
-        }
+        accounts.notes(&tools, p);
         tools.set_note(&p.name, "listen", json!(p.listen.to_string()));
+        if let Some(a) = &p.account {
+            tools.set_note(&p.name, "account", json!(a));
+        }
     }
     for (name, e) in start_errors {
         tools.set_note(&name, "start_error", json!(e));
@@ -321,19 +326,6 @@ pub async fn run(config: Config) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    struct NotABackend;
-
-    #[test]
-    #[allow(clippy::needless_borrow)]
-    fn started_dispatch() {
-        let mock = Arc::new(mccore::testing::MockBackend::new("m", Edition::Java));
-        let b = (&Started(mock, "m".into(), Edition::Java)).to_backend();
-        assert_eq!(b.snapshot().status, Status::WaitingForClient);
-        let b = (&Started(Arc::new(NotABackend), "x".into(), Edition::Bedrock)).to_backend();
-        assert_eq!(b.name(), "x");
-        assert_eq!(b.snapshot().status, Status::Disconnected);
-    }
-
     #[test]
     fn unavailable_reports_reason() {
         crate::test_block_on(async {
@@ -348,10 +340,10 @@ mod tests {
     }
 
     #[test]
-    fn start_with_failing_proxies_keeps_status() {
+    fn start_offline_java_proxy() {
         crate::test_block_on(async {
-            // Offline proxies need no account; the stub proxies fail to start, which must surface
-            // as an Unavailable backend with a start_error note instead of aborting.
+            // An offline proxy needs no account and must come up as a real backend waiting for a
+            // client, even though its upstream does not exist yet.
             let config = Config::parse(
                 r#"{"proxies": [{"name": "t", "edition": "java", "offline": true, "listen": "127.0.0.1:0", "upstream": {"address": "127.0.0.1:1"}}]}"#,
                 std::path::Path::new("."),
@@ -361,8 +353,37 @@ mod tests {
             let tools = start(&config).await;
             let v = tools.call("status", json!({})).await.unwrap();
             assert_eq!(v[0]["name"], "t");
-            assert_eq!(v[0]["listen"], "127.0.0.1:0");
+            assert_eq!(v[0]["status"], "waiting_for_client");
             assert!(v[0].get("auth_required").is_none());
+            assert!(v[0].get("start_error").is_none());
+        })
+    }
+
+    #[test]
+    fn missing_sign_in_is_reported_not_fatal() {
+        crate::test_block_on(async {
+            let dir = std::env::temp_dir().join(format!("mcbridge-test-{}", std::process::id()));
+            let config = Config::parse(
+                &format!(
+                    r#"{{"auth_dir": {:?}, "proxies": [{{"name": "j", "edition": "java", "account": "kid", "listen": "127.0.0.1:0", "upstream": {{"address": "127.0.0.1:1"}}}}]}}"#,
+                    dir.to_string_lossy()
+                ),
+                std::path::Path::new("."),
+                false,
+            )
+            .unwrap();
+            assert_eq!(config.cache_dir(Some("kid")), dir.join("kid"));
+            let tools = start(&config).await;
+            let v = tools.call("status", json!({})).await.unwrap();
+            assert_eq!(v[0]["auth_required"], true);
+            assert!(
+                v[0]["auth_hint"]
+                    .as_str()
+                    .unwrap()
+                    .contains("mcbridge auth java --account kid")
+            );
+            assert_eq!(v[0]["account"], "kid");
+            let _ = std::fs::remove_dir_all(dir);
         })
     }
 }

@@ -12,6 +12,10 @@ use mccore::{Backend, BlockPos, Event, EventLog, Snapshot, SnapshotStore, World}
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Both live tests log in as the same player, and a second login kicks the first, so they must not
+/// overlap even when cargo runs tests in parallel.
+static LIVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn server() -> Option<String> {
     let s = std::env::var("MCBRIDGE_JAVA").ok();
     if s.is_none() {
@@ -117,6 +121,7 @@ async fn commands_and_blocks(
 #[tokio::test]
 #[ignore]
 async fn live_dial_direct() {
+    let _serial = LIVE.lock().await;
     let Some(addr) = server() else { return };
     let (host, port) = crate::resolve::resolve_address(&addr).await.unwrap();
     let started = Instant::now();
@@ -230,6 +235,7 @@ async fn live_dial_direct() {
 #[tokio::test]
 #[ignore]
 async fn live_chain_through_proxy() {
+    let _serial = LIVE.lock().await;
     let Some(addr) = server() else { return };
     let config = Config {
         name: "java-test".into(),

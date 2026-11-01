@@ -9,7 +9,7 @@ mcbridge: a Minecraft proxy that is also an MCP server
 USAGE:
     mcbridge [OPTIONS] [serve]                 Run the proxies and serve MCP on stdin/stdout (default)
     mcbridge [OPTIONS] auth <bedrock|java>     Sign in with a Microsoft account (device code) and cache tokens
-    mcbridge [OPTIONS] realms <bedrock|java>   List the Realms the cached account can join
+    mcbridge [OPTIONS] realms <bedrock|java>   List the Realms the account can join (signs in if needed)
     mcbridge [OPTIONS] ping <bedrock|java> <address>
                                                Query a server's status
 
@@ -17,6 +17,7 @@ OPTIONS:
     -c, --config <PATH>      Config file (default: mcbridge.json)
         --log-level <LEVEL>  off, error, warn, info, debug or trace (default: info)
         --insecure-listen    Allow non-loopback listeners without allow_identities
+        --account <NAME>     Named sign-in for auth/realms (the \"account\" of a proxy entry)
     -h, --help               Show this help
     -V, --version            Show the version
 
@@ -43,6 +44,8 @@ pub struct Args {
     pub config_explicit: bool,
     pub log_level: log::LevelFilter,
     pub insecure_listen: bool,
+    /// Named sign-in for `auth` and `realms`.
+    pub account: Option<String>,
 }
 
 fn parse_edition(s: Option<String>, cmd: &str) -> Result<Edition, String> {
@@ -65,6 +68,7 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut config = None;
     let mut log_level = log::LevelFilter::Info;
     let mut insecure_listen = false;
+    let mut account = None;
     let mut help = false;
     let mut version = false;
     let mut positional: Vec<String> = Vec::new();
@@ -84,6 +88,7 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "-c" | "--config" => config = Some(PathBuf::from(value("--config")?)),
             "--log-level" => log_level = parse_level(&value("--log-level")?)?,
             "--insecure-listen" => insecure_listen = true,
+            "--account" => account = Some(value("--account")?),
             "-h" | "--help" => help = true,
             "-V" | "--version" => version = true,
             "--" => positional.extend(it.by_ref()),
@@ -121,6 +126,7 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
         config: config.unwrap_or_else(|| PathBuf::from("mcbridge.json")),
         log_level,
         insecure_listen,
+        account,
     })
 }
 
@@ -155,6 +161,10 @@ mod tests {
         assert_eq!(a.config, PathBuf::from("c.json"));
         assert_eq!(a.log_level, log::LevelFilter::Trace);
         assert_eq!(p("-c a.json").unwrap().config, PathBuf::from("a.json"));
+        assert_eq!(
+            p("auth bedrock --account kid").unwrap().account.as_deref(),
+            Some("kid")
+        );
     }
 
     #[test]

@@ -12,6 +12,7 @@ mod serve;
 use cli::{Args, Command};
 use config::Config;
 use mccore::Edition;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -115,9 +116,11 @@ fn tool_main(args: &Args) -> i32 {
     };
     let result = rt.block_on(async {
         match &args.command {
-            Command::Auth(edition) => auth_cmd(&config, *edition).await,
-            Command::Realms(edition) => realms_cmd(*edition),
-            Command::Ping(edition, address) => ping_cmd(*edition, address),
+            Command::Auth(edition) => auth_cmd(&config, *edition, args.account.as_deref()).await,
+            Command::Realms(edition) => {
+                realms_cmd(&config, *edition, args.account.as_deref()).await
+            }
+            Command::Ping(edition, address) => ping_cmd(*edition, address).await,
             _ => Ok(()),
         }
     });
@@ -139,53 +142,141 @@ fn prompt() -> auth::Prompt {
     })
 }
 
-async fn auth_cmd(config: &Config, edition: Edition) -> Result<(), String> {
-    let cache = auth::CacheDir(config.auth_dir.clone());
-    eprintln!("Token cache: {}", config.auth_dir.display());
-    match edition {
-        Edition::Bedrock => {
-            let account = auth::bedrock::Account::login(&cache, Some(prompt()))
-                .await
-                .map_err(|e| format!("bedrock sign-in failed: {e}"))?;
-            let id = account.identity();
+enum AnyAccount {
+    Bedrock(Box<auth::bedrock::Account>),
+    Java(Box<auth::java::Account>),
+}
+
+/// Sign in from the cache, or interactively when the cache has nothing usable.
+async fn sign_in(
+    config: &Config,
+    edition: Edition,
+    account: Option<&str>,
+) -> Result<AnyAccount, String> {
+    let cache = auth::CacheDir(config.cache_dir(account));
+    eprintln!("Token cache: {}", cache.0.display());
+    let r = match edition {
+        Edition::Bedrock => auth::bedrock::Account::login(&cache, Some(prompt()))
+            .await
+            .map(|a| AnyAccount::Bedrock(Box::new(a))),
+        Edition::Java => auth::java::Account::login(&cache, Some(prompt()))
+            .await
+            .map(|a| AnyAccount::Java(Box::new(a))),
+    };
+    r.map_err(|e| format!("{edition} sign-in failed: {e}"))
+}
+
+async fn auth_cmd(config: &Config, edition: Edition, account: Option<&str>) -> Result<(), String> {
+    match sign_in(config, edition, account).await? {
+        AnyAccount::Bedrock(a) => {
+            let id = a.identity();
             println!(
                 "Signed in to Bedrock as {} (xuid {})",
                 id.display_name, id.xuid
             );
         }
-        Edition::Java => {
-            let account = auth::java::Account::login(&cache, Some(prompt()))
-                .await
-                .map_err(|e| format!("java sign-in failed: {e}"))?;
-            let p = account.profile();
+        AnyAccount::Java(a) => {
+            let p = a.profile();
             println!("Signed in to Java as {} (uuid {})", p.name, p.id);
         }
     }
-    log::info!("{edition} sign-in completed");
+    log::info!("{edition} sign-in completed (account {account:?})");
     Ok(())
 }
 
-fn realms_cmd(edition: Edition) -> Result<(), String> {
-    // TODO(auth): list Realms once `auth::bedrock::Account` / `auth::java::Account` expose a
-    // listing call (e.g. `realms() -> Vec<Realm { id, name, owner, state }>`); today they only
-    // resolve a known invite code or realm id to an address.
-    Err(format!(
-        "listing {edition} Realms is not available yet (the auth crate has no Realms listing call)"
-    ))
+async fn realms_cmd(
+    config: &Config,
+    edition: Edition,
+    account: Option<&str>,
+) -> Result<(), String> {
+    let realms = match sign_in(config, edition, account).await? {
+        AnyAccount::Bedrock(a) => a.realms_list().await,
+        AnyAccount::Java(a) => a.realms_list().await,
+    }
+    .map_err(|e| format!("listing {edition} Realms failed: {e}"))?;
+    if realms.is_empty() {
+        println!("No {edition} Realms are visible to this account.");
+        return Ok(());
+    }
+    println!("{:<12} {:<14} {:<32} OWNER", "ID", "STATE", "NAME");
+    for r in realms {
+        println!("{:<12} {:<14} {:<32} {}", r.id, r.state, r.name, r.owner);
+    }
+    match edition {
+        Edition::Bedrock => println!(
+            "\nBedrock proxies join by invite code (\"upstream\": {{\"realm_invite\": \"...\"}}); \
+             the Realm owner shares it from the Realm settings."
+        ),
+        Edition::Java => {
+            println!("\nUse the ID in a Java proxy entry: \"upstream\": {{\"realm_id\": <ID>}}")
+        }
+    }
+    Ok(())
 }
 
-fn ping_cmd(edition: Edition, address: &str) -> Result<(), String> {
-    // TODO(bedrock, java): call the status query (RakNet unconnected ping / Java server list
-    // ping) once the protocol crates expose one as a public function.
-    Err(format!(
-        "ping {edition} {address}: not available yet (the {edition} crate exposes no status query)"
-    ))
+async fn ping_cmd(edition: Edition, address: &str) -> Result<(), String> {
+    let timeout = Duration::from_secs(5);
+    match edition {
+        Edition::Bedrock => {
+            let addr = resolve_socket_addr(address, 19132).await?;
+            let started = std::time::Instant::now();
+            let adv = bedrock::Proxy::status_query(addr, timeout)
+                .await
+                .map_err(|e| format!("ping {address}: {e}"))?;
+            println!(
+                "{} (Bedrock {}, protocol {}) players {}/{} level {:?} mode {} in {} ms",
+                adv.motd,
+                adv.game_version,
+                adv.protocol_version,
+                adv.players,
+                adv.max_players,
+                adv.level_name,
+                adv.game_mode,
+                started.elapsed().as_millis()
+            );
+        }
+        Edition::Java => {
+            let (status, rtt) = java::Proxy::status_query(address)
+                .await
+                .map_err(|e| format!("ping {address}: {e}"))?;
+            let players = status
+                .players
+                .as_ref()
+                .map(|p| format!("{}/{}", p.online, p.max))
+                .unwrap_or_else(|| "?".into());
+            println!(
+                "{} ({} protocol {}) players {} in {} ms",
+                java::text::plain_from_json(&status.description),
+                status.version.name,
+                status.version.protocol,
+                players,
+                rtt.as_millis()
+            );
+        }
+    }
+    Ok(())
 }
 
-/// Runs a future on a fresh runtime. `#[tokio::test]` cannot be used in this crate: the
-/// workspace dependency named `core` shadows `::core`, which the macro's expansion refers to.
+async fn resolve_socket_addr(address: &str, default_port: u16) -> Result<SocketAddr, String> {
+    if let Ok(a) = address.parse::<SocketAddr>() {
+        return Ok(a);
+    }
+    let with_port = if address.contains(':') && !address.starts_with('[') {
+        address.to_string()
+    } else {
+        format!("{address}:{default_port}")
+    };
+    tokio::net::lookup_host(&with_port)
+        .await
+        .map_err(|e| format!("resolve {address}: {e}"))?
+        .next()
+        .ok_or_else(|| format!("resolve {address}: no address"))
+}
+
+/// Run a future on a fresh current-thread runtime (tests cannot use `#[tokio::test]` because this
+/// crate has no `tokio::test` feature set up for the binary target).
 #[cfg(test)]
-fn test_block_on<F: std::future::Future>(f: F) -> F::Output {
+pub(crate) fn test_block_on<F: std::future::Future>(f: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -214,16 +305,24 @@ mod tests {
     }
 
     #[test]
-    fn placeholders_explain() {
-        assert!(
-            realms_cmd(Edition::Java)
-                .unwrap_err()
-                .contains("not available yet")
-        );
-        assert!(
-            ping_cmd(Edition::Bedrock, "x:1")
-                .unwrap_err()
-                .contains("not available yet")
-        );
+    fn ping_unreachable_is_an_error() {
+        assert_eq!(run(argv("ping java 127.0.0.1:1")), 1);
+    }
+
+    #[test]
+    fn resolve_addresses() {
+        test_block_on(async {
+            assert_eq!(
+                resolve_socket_addr("127.0.0.1:19140", 19132).await.unwrap(),
+                "127.0.0.1:19140".parse::<SocketAddr>().unwrap()
+            );
+            assert_eq!(
+                resolve_socket_addr("localhost", 19132)
+                    .await
+                    .unwrap()
+                    .port(),
+                19132
+            );
+        })
     }
 }
