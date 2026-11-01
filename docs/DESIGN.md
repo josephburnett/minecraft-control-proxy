@@ -32,6 +32,7 @@ crates/
   bedrock/                Bedrock protocol: framing, compression, encryption, login, relay, decoders, Backend
   java/                   Java protocol: framing, compression, encryption, login, relay, decoders, Backend
   mcbridge/               binary: config, CLI, wiring, logging
+  gendata/                regenerates the bundled block/registry/packet-id/translation data (Rust, no scripts)
 test/                     docker compose for offline Bedrock and Java servers used by integration tests
 docs/                     this file, VERIFY.md (manual checklist), protocol notes per crate
 ```

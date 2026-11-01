@@ -1114,6 +1114,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcbridge-gendata"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "mcbridge-http"
 version = "0.1.0"
 dependencies = [
@@ -1167,6 +1174,7 @@ dependencies = [
  "mcbridge-auth",
  "mcbridge-http",
  "p384",
+ "rtc",
  "rustls",
  "serde",
  "serde_json",

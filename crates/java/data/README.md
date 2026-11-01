@@ -9,7 +9,7 @@
 | `lang_en_us.txt` | `key<TAB>value` from `en_us.json`, filtered to chat, commands, deaths, disconnects and block/item/entity names (4036 keys). `\\`, `\n`, `\t` are escaped. |
 | `../src/packet_ids.rs` | Packet id constants and names per state and direction. |
 
-All files are written by `generate.py`. It checks every block's computed state ids against the
+All files are written by `cargo run -p mcbridge-gendata -- java` (crate `crates/gendata`). It checks every block's computed state ids against the
 explicit `states` array in `blocks.json` and that registry ids are dense, and fails otherwise.
 
 ## Provenance
@@ -33,5 +33,6 @@ docker run --rm -u $(id -u):$(id -g) -v "$PWD":/work -w /work eclipse-temurin:25
   java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports
 unzip -o server.jar 'META-INF/versions/*'
 unzip -o META-INF/versions/*/server-*.jar assets/minecraft/lang/en_us.json
-python3 -I <crate>/data/generate.py generated/reports <crate> assets/minecraft/lang/en_us.json
+cargo run -p mcbridge-gendata -- java generated/reports <path to crates/java> assets/minecraft/lang/en_us.json
+cargo fmt -p mcbridge-java   # normalizes the generated src/packet_ids.rs
 ```

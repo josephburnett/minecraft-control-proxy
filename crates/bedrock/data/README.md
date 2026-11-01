@@ -11,10 +11,10 @@ The vanilla block list that `chunk::BlockRegistry` uses to resolve hashed block 
   sha256 `1e693c37f0d024ff9d9298e80b108d3809d8144ec4116a36212caf8b63eae2e4`).
   The `bedrock-samples` content is published by Mojang under its own license terms; only block names,
   property names and property values are taken.
-- Generated 2026-11-01 with `gen_blocks.py` in this directory:
+- Generated 2026-11-01 with the `gendata` tool (`crates/gendata`):
 
   ```sh
-  python3 -I gen_blocks.py mojang-blocks.json v1.26.60.5 blocks.json
+  cargo run -p mcbridge-gendata -- bedrock mojang-blocks.json v1.26.60.5 crates/bedrock/data/blocks.json
   ```
 
 - Contents: `properties` maps each state property to its type (`bool`, `int`, `string`) and values;
