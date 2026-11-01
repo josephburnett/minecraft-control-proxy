@@ -159,9 +159,11 @@ proxy it is omitted.
   (`~/go/pkg/mod/github.com/df-mc/go-nethernet@v1.0.25`), gophertunnel `minecraft/nethernet.go` and
   `minecraft/realms/network_protocol.go`, Mojang's NetherNet signaling guide. The WebRTC layer uses the
   webrtc-rs crates; signaling, discovery and segmentation are hand-rolled. Sends go out immediately.
-- Framing: `0xFE` game packet header, batch of length-prefixed packets, compression (none/zlib raw/snappy as
-  negotiated by `NetworkSettings`), encryption (AES-256-CTR with the Bedrock IV construction and the 8-byte
-  SHA-256 trailer). Reference: gophertunnel `minecraft/conn.go`.
+- Framing: a batch is the compression byte (after `NetworkSettings`) followed by length-prefixed packets,
+  compressed (none/zlib raw/snappy as negotiated) and encrypted (AES-256-CTR with the Bedrock IV construction
+  and the 8-byte SHA-256 trailer). On NetherNet there is no `0xFE` header; the batch is the data channel
+  message (segmented by the transport). The `0xFE` header only existed on RakNet. Reference: gophertunnel
+  `minecraft/conn.go`.
 - Login: current binary connection request carrying a service-issued multiplayer token bound to a P-384 key,
   plus client data JWT. Offline (self-signed) login for offline-mode servers used in tests. Reference:
   gophertunnel `minecraft/protocol/login`, `dial.go`, `listener.go`.
@@ -243,6 +245,12 @@ Exception, decided 2026-11-01: the `webrtc` crate family (webrtc-rs: `webrtc`, o
 ICE, DTLS 1.2 and SCTP is a months-long, security-sensitive job; webrtc-rs is the Rust port of pion, which
 the Go reference uses, and is actively released (0.21.1, 2026-10-11). Nothing above the data-channel API
 comes from it. Anything else needs a one-line justification in this section.
+
+- `rtc` (webrtc-rs's sans-I/O core, same release as `webrtc`): `webrtc` does not re-export the setting
+  types needed to match vanilla (`SctpMaxMessageSize` for the 256 KiB `max-message-size`, mDNS mode,
+  ICE network types). No extra code is compiled; it is already a dependency of `webrtc`.
+- `async-trait`, `bytes`: part of `webrtc`'s public API (`PeerConnectionEventHandler` is an
+  `#[async_trait]` trait; `DataChannel::send` takes `BytesMut`).
 
 ## Testing strategy
 

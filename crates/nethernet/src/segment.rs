@@ -33,7 +33,10 @@ impl fmt::Display for SegmentError {
         match self {
             SegmentError::TooShort(n) => write!(f, "segment of {n} bytes is too short"),
             SegmentError::Sequence { expected, got } => {
-                write!(f, "invalid promised segments: expected {expected}, got {got}")
+                write!(
+                    f,
+                    "invalid promised segments: expected {expected}, got {got}"
+                )
             }
             SegmentError::TooLarge { len, segments } => write!(
                 f,

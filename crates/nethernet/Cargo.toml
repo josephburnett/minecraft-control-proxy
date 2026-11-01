@@ -19,6 +19,8 @@ log = { workspace = true }
 # WebRTC layer (DESIGN.md dependency exception). async-trait and bytes appear in its public API:
 # PeerConnectionEventHandler is an #[async_trait] trait and DataChannel::send takes BytesMut.
 webrtc = "0.21.1"
+# The sans-I/O core of webrtc-rs, for setting types `webrtc` does not re-export (SCTP max message size).
+rtc = { version = "0.21.1", default-features = false }
 async-trait = "0.1.89"
 bytes = "1.12.0"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
@@ -27,6 +29,7 @@ webpki-roots = "1.0.11"
 aes = "0.9.3"
 hmac = "0.13.0"
 sha2 = "0.11.1"
+sha1 = "0.11.0"
 p384 = { version = "0.14.0", features = ["ecdsa", "pkcs8", "alloc"] }
 getrandom = "0.4.3"
 
