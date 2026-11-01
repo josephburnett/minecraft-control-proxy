@@ -10,13 +10,22 @@ description = "Minecraft Bedrock Edition protocol, proxy relay and Backend imple
 name = "bedrock"
 
 [dependencies]
-core = { workspace = true }
+mccore = { workspace = true }
 auth = { workspace = true }
-raknet = { workspace = true }
+nethernet = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
+aes = "0.9.3"
+ctr = "0.10.1"
+sha2 = "0.11.1"
+base64 = "0.23.1"
+snap = "1.1.2"
+uuid = "1.29.0"
+getrandom = "0.4.3"
+p384 = { version = "0.14.0", features = ["ecdh", "ecdsa", "pkcs8", "pem"] }
+flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 
 [lints]
 workspace = true

@@ -1,10 +1,82 @@
-//! Java Edition backend. Implemented by the java agent.
+//! Java Edition backend.
 //!
-//! Modules (to be created): `codec` (VarInt/VarLong, strings, positions, NBT, text components),
-//! `frame` (length prefix, compression, AES-128-CFB8), `login` (handshake/login/configuration
-//! state machines for both legs), `packets` (ids per state for the supported protocol, decoders
-//! for the watched set, encoders for injected packets), `registry` (block-state table from
-//! `data/`), `relay`, `observe`, `actions`, `proxy` (Backend impl).
+//! Wire layer (this crate's protocol modules):
+//! - [`codec`]: VarInt/VarLong, strings, positions, UUIDs, bit sets; bounds-checked
+//!   [`codec::Reader`] / [`codec::Writer`].
+//! - [`nbt`]: network and named NBT. [`text`]: text components to plain text.
+//! - [`frame`]: length prefix, zlib compression, AES-128-CFB8 ([`frame::Inbound`] /
+//!   [`frame::Outbound`] per leg and direction).
+//! - [`crypto`]: login key exchange and the session-server hash.
+//! - [`packets`]: ids for protocol 777 and typed packets ([`packets::Packet`]).
+//! - [`chunk`]: chunk sections and block updates into [`mccore::World`].
+//! - [`registry`]: block states, items and entity types for 26.3 (from `data/`).
+//!
+//! Session layer (to be written): login state machines for both legs, `relay`, `observe`,
+//! `actions`, `proxy` (Backend impl).
+
+pub mod chunk;
+pub mod codec;
+pub mod crypto;
+pub mod frame;
+pub mod nbt;
+pub mod packet_ids;
+pub mod packets;
+pub mod registry;
+pub mod text;
+
+pub use packets::status::{ServerStatus, StatusPlayer, StatusPlayers, StatusVersion};
+
+/// Protocol version of the supported release.
+pub const PROTOCOL_VERSION: i32 = 777;
+/// The supported release.
+pub const GAME_VERSION: &str = "26.3";
+
+/// Server list ping over an open connection: handshake (intent status), status request,
+/// ping/pong. Returns the status and the round-trip time of the ping.
+pub async fn query_status<S>(
+    stream: &mut S,
+    host: &str,
+    port: u16,
+) -> std::io::Result<(ServerStatus, std::time::Duration)>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use packets::Packet;
+    use packets::handshake::{Intent, Intention};
+    use packets::status::{PingRequest, PongResponse, StatusRequest, StatusResponse};
+    use std::io::{Error, ErrorKind};
+
+    let invalid = |e: &dyn std::fmt::Display| Error::new(ErrorKind::InvalidData, e.to_string());
+    let mut out = frame::Outbound::new();
+    let mut inb = frame::Inbound::new();
+    let hello = Intention {
+        protocol_version: PROTOCOL_VERSION,
+        address: host.to_owned(),
+        port,
+        intent: Intent::Status,
+    };
+    out.write_packet(stream, &hello.encode()).await?;
+    out.write_packet(stream, &StatusRequest.encode()).await?;
+    let closed = || Error::new(ErrorKind::UnexpectedEof, "server closed the connection");
+    let pkt = inb.read_packet(stream).await?.ok_or_else(closed)?;
+    let status = StatusResponse::decode(&pkt)
+        .map_err(|e| invalid(&e))?
+        .status()
+        .map_err(|e| invalid(&e))?;
+    let started = std::time::Instant::now();
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    out.write_packet(stream, &PingRequest { timestamp }.encode())
+        .await?;
+    let pkt = inb.read_packet(stream).await?.ok_or_else(closed)?;
+    let pong = PongResponse::decode(&pkt).map_err(|e| invalid(&e))?;
+    if pong.timestamp != timestamp {
+        return Err(invalid(&"pong timestamp mismatch"));
+    }
+    Ok((status, started.elapsed()))
+}
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -38,9 +110,53 @@ impl Proxy {
     pub async fn start(
         _config: Config,
         _account: Option<Arc<auth::java::Account>>,
-    ) -> Result<Arc<Proxy>, core::Error> {
-        Err(core::Error::Unsupported(
+    ) -> Result<Arc<Proxy>, mccore::Error> {
+        Err(mccore::Error::Unsupported(
             "java proxy not implemented yet".into(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use packets::Packet;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn status_query_against_fake_server() {
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let srv = tokio::spawn(async move {
+            use packets::handshake::Intention;
+            use packets::status::{PingRequest, PongResponse, StatusResponse};
+            let mut inb = frame::Inbound::new();
+            let mut out = frame::Outbound::new();
+            let hs = inb.read_packet(&mut server).await.unwrap().unwrap();
+            let hs = Intention::decode_exact(&hs).unwrap();
+            assert_eq!(hs.protocol_version, PROTOCOL_VERSION);
+            assert_eq!(hs.address, "example.net");
+            let req = inb.read_packet(&mut server).await.unwrap().unwrap();
+            assert_eq!(req, vec![0x00]);
+            let json = r#"{"version":{"name":"26.3","protocol":777},"description":"hi"}"#;
+            out.write_packet(&mut server, &StatusResponse { json: json.into() }.encode())
+                .await
+                .unwrap();
+            let ping = inb.read_packet(&mut server).await.unwrap().unwrap();
+            let ping = PingRequest::decode_exact(&ping).unwrap();
+            out.write_packet(
+                &mut server,
+                &PongResponse {
+                    timestamp: ping.timestamp,
+                }
+                .encode(),
+            )
+            .await
+            .unwrap();
+        });
+        let (status, _rtt) = query_status(&mut client, "example.net", 25565)
+            .await
+            .unwrap();
+        assert_eq!(status.version.name, GAME_VERSION);
+        assert_eq!(status.description_plain(), "hi");
+        srv.await.unwrap();
     }
 }

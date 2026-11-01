@@ -8,6 +8,7 @@
 pub mod build;
 pub mod events;
 pub mod snapshot;
+pub mod testing;
 pub mod tools;
 pub mod types;
 pub mod world;

@@ -11,7 +11,7 @@ name = "mcbridge"
 path = "src/main.rs"
 
 [dependencies]
-core = { workspace = true }
+mccore = { workspace = true }
 mcp = { workspace = true }
 auth = { workspace = true }
 bedrock = { workspace = true }

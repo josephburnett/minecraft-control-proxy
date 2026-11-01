@@ -7,7 +7,7 @@ rust-version.workspace = true
 description = "Edition-agnostic model, event log, world, Backend trait and MCP tools for mcbridge"
 
 [lib]
-name = "core"
+name = "mccore"
 
 [dependencies]
 tokio = { workspace = true }

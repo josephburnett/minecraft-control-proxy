@@ -12,7 +12,8 @@ Hard requirements, in priority order:
    send: same packet types, same field values, same ordering constraints. Nothing is "approximately right".
 3. **Low latency.** No flush timers, no batching delays. A received batch is decoded, observed and forwarded
    immediately. Per-packet work on the hot path is a type-id peek and, for a small watched set, a decode.
-4. **Rust only, minimal dependencies.** See [Dependency policy](#dependency-policy).
+4. **Rust only, minimal dependencies.** See [Dependency policy](#dependency-policy). The one large
+   exception is the WebRTC stack required by NetherNet.
 
 Both editions are supported through one edition-agnostic core.
 
@@ -22,12 +23,12 @@ Both editions are supported through one edition-agnostic core.
 Cargo.toml                workspace
 rust-toolchain.toml       stable
 crates/
-  core/                   edition-agnostic model: events, world, snapshot, Backend trait, MCP tools, build compiler
+  core/  (crate `mccore`)  edition-agnostic model: events, world, snapshot, Backend trait, MCP tools, build compiler
   mcp/                    JSON-RPC 2.0 + MCP over stdio (hand-rolled)
   http/                   HTTP/1.1 client over rustls, URL parsing, JSON helpers (hand-rolled)
   auth/                   Microsoft Live / Xbox Live / XSTS, Bedrock multiplayer token + Realms API,
                           Java minecraftservices + session server + Realms API, token caches
-  raknet/                 RakNet over UDP (hand-rolled, tokio)
+  nethernet/              NetherNet transport: WebRTC data channels (webrtc-rs) + Minecraft signaling
   bedrock/                Bedrock protocol: framing, compression, encryption, login, relay, decoders, Backend
   java/                   Java protocol: framing, compression, encryption, login, relay, decoders, Backend
   mcbridge/               binary: config, CLI, wiring, logging
@@ -50,7 +51,7 @@ sessions.
                  +--------------------+--------------------+
                  |                                         |
           bedrock::Proxy                             java::Proxy
-      listener (RakNet)   dialer (RakNet)       listener (TCP)   dialer (TCP)
+   listener (NetherNet)  dialer (NetherNet)     listener (TCP)   dialer (TCP)
              ^                   |                    ^                |
      Bedrock client         Realm / BDS         Java client       Java server / Realm
 ```
@@ -144,11 +145,19 @@ Designed for three goals: run sequences of commands, build large things quickly,
 Every tool takes an optional `target` naming a proxy from the config when more than one is running; with one
 proxy it is omitted.
 
-## Bedrock specifics (`crates/raknet`, `crates/bedrock`)
+## Bedrock specifics (`crates/nethernet`, `crates/bedrock`)
 
-- RakNet: offline ping/pong (status), open connection 1/2, MTU negotiation, frame sets, reliability
-  (reliable ordered for game data), split packets, ACK/NACK, connected ping/pong, disconnect. Reference:
-  go-raknet. Immediate send on write; no tick-based flush.
+- Transport: NetherNet only. Bedrock 26.60 (2026-10-27) removed RakNet from the client and the dedicated
+  server reports NetherNet as the only supported transport, so Realms and current clients are NetherNet
+  only. NetherNet is WebRTC: ICE, DTLS, SCTP and two data channels (`ReliableDataChannel`, ordered, carries
+  the game; `UnreliableDataChannel`, unused). Messages are split into segments with a one-byte remaining
+  segment count prefix. Signaling for LAN and dedicated servers is HTTP on the server's TCP port
+  (`GET /v1/join`, `POST /v1/join/{networkId}` with SDP and candidates); for Realms and friends it is the
+  Xbox Live signaling WebSocket authenticated with the Minecraft services token. The proxy's listener also
+  answers UDP LAN discovery so it appears in the client's LAN games list. Reference: go-nethernet
+  (`~/go/pkg/mod/github.com/df-mc/go-nethernet@v1.0.25`), gophertunnel `minecraft/nethernet.go` and
+  `minecraft/realms/network_protocol.go`, Mojang's NetherNet signaling guide. The WebRTC layer uses the
+  webrtc-rs crates; signaling, discovery and segmentation are hand-rolled. Sends go out immediately.
 - Framing: `0xFE` game packet header, batch of length-prefixed packets, compression (none/zlib raw/snappy as
   negotiated by `NetworkSettings`), encryption (AES-256-CTR with the Bedrock IV construction and the 8-byte
   SHA-256 trailer). Reference: gophertunnel `minecraft/conn.go`.
@@ -163,8 +172,8 @@ proxy it is omitted.
   `CommandOutput`, `PlayerList`, `AddPlayer`, `AddActor`, `RemoveActor`, `MoveActorAbsolute/Delta`,
   `SetTime`, `UpdateAttributes`, `SetHealth`, `InventoryContent`, `InventorySlot`, `MobEquipment`,
   `PlayerHotbar`, `UpdateBlock`, `LevelChunk`, `SubChunk`, `SetTitle`, `Respawn`, `Disconnect`.
-- Upstream resolution: Realm invite code -> Realms API -> address. If the API returns a NetherNet id instead
-  of host:port, the proxy reports it as an error; NetherNet is out of scope for now.
+- Upstream resolution: Realm invite code -> Realms API -> NetherNet network id (or, for older hosts, a
+  host:port). Direct `address` upstreams use HTTP signaling at that address.
 
 ## Java specifics (`crates/java`)
 
@@ -204,7 +213,7 @@ proxy it is omitted.
 {
   "log": "mcbridge.log",
   "proxies": [
-    { "name": "realm", "edition": "bedrock", "listen": "127.0.0.1:19132",
+    { "name": "realm", "edition": "bedrock", "listen": "0.0.0.0:19132",
       "upstream": { "realm_invite_file": ".realm-invite" }, "allow_identities": ["<xuid>"] },
     { "name": "java", "edition": "java", "listen": "127.0.0.1:25565",
       "upstream": { "address": "play.example.net:25565" }, "online_mode": true }
@@ -212,35 +221,45 @@ proxy it is omitted.
 }
 ```
 
-Listeners default to loopback. Binding elsewhere requires `allow_identities` so only the configured accounts
-can use the proxy's upstream identity.
+Java listeners default to loopback. Bedrock listeners bind the LAN interface because the game client (console,
+phone or PC) is usually another device; `allow_identities` is therefore required for Bedrock so only the
+configured accounts can use the proxy's upstream identity.
 
 Subcommands: `serve` (default, MCP on stdio), `auth <edition>` (interactive device-code login),
 `realms <edition>` (list reachable Realms), `ping <edition> <address>` (status query).
 
 ## Dependency policy
 
-Hand-rolled: RakNet, MCP/JSON-RPC, HTTP/1.1 client, JWT, both game protocols, TOML-free JSON config.
+Hand-rolled: MCP/JSON-RPC, HTTP/1.1 client and WebSocket client, JWT, NetherNet signaling, discovery and
+segmentation, both game protocols, JSON config.
 
 Allowed crates: `tokio`, `serde`, `serde_json`, `log`; TLS: `rustls`, `tokio-rustls`, `webpki-roots`;
-RustCrypto: `aes`, `ctr`, `cfb8`, `sha1`, `sha2`, `hmac`, `p384`, `ecdsa`, `elliptic-curve`, `rsa`,
-`rand_core`/`getrandom`; encoding: `base64`, `flate2` (rust backend), `snap`, `uuid`. Anything else needs a
-one-line justification in this section.
+RustCrypto: `aes`, `ctr`, `cfb8`, `ecb`, `sha1`, `sha2`, `hmac`, `p256`, `p384`, `ecdsa`, `elliptic-curve`,
+`rsa`, `rand_core`/`getrandom`; encoding: `base64`, `flate2` (rust backend), `snap`, `uuid`.
+
+Exception, decided 2026-11-01: the `webrtc` crate family (webrtc-rs: `webrtc`, or `webrtc-ice`,
+`webrtc-dtls`, `webrtc-sctp`, `webrtc-data` individually) for the WebRTC layer of NetherNet. Hand-rolling
+ICE, DTLS 1.2 and SCTP is a months-long, security-sensitive job; webrtc-rs is the Rust port of pion, which
+the Go reference uses, and is actively released (0.21.1, 2026-10-11). Nothing above the data-channel API
+comes from it. Anything else needs a one-line justification in this section.
 
 ## Testing strategy
 
 - Unit tests in every crate; protocol codecs round-trip against byte fixtures captured from documentation and
   from the Go reference where available.
 - Integration tests (`cargo test --features integration`) run against offline-mode servers from
-  `test/compose.yml` (`itzg/minecraft-bedrock-server`, `itzg/minecraft-server`). They exercise the dialer
-  directly, and the listener by chaining our own dialer -> proxy -> server.
+  `test/compose.yml` (`itzg/minecraft-bedrock-server` on host networking with NetherNet on port 19140,
+  `itzg/minecraft-server:java25` on 25570). They exercise the dialer directly, and the listener by chaining
+  our own dialer -> proxy -> server.
 - Real clients and real Realms can only be verified by Joe. `docs/VERIFY.md` is the checklist.
 - `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` must pass.
 
 ## Reference material
 
-- gophertunnel v1.63.0 and its deps (go-xsapi, go-playfab, go-oidc) and go-raknet v1.15.2: in the Go module
-  cache under `~/go/pkg/mod/github.com/` (MIT). Read for behaviour; port, do not paste. Credit in README.
+- gophertunnel v1.63.0 and its deps (go-xsapi, go-playfab, go-oidc, go-nethernet v1.0.25): in the Go
+  module cache under `~/go/pkg/mod/github.com/` (MIT). Read for behaviour; port, do not paste. Credit in
+  README.
+- NetherNet: https://minecraft.wiki/w/NetherNet and the NetherNet signaling guide in Mojang's docs.
 - Mojang Bedrock protocol docs: https://mojang.github.io/bedrock-protocol-docs/latest/
 - Java protocol: https://minecraft.wiki/w/Java_Edition_protocol and sub-pages (wiki.vg merged there).
 - Realms APIs: https://minecraft.wiki/w/Realms_API and gophertunnel `minecraft/realms`.

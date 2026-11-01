@@ -15,11 +15,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
 
-core = { path = "crates/core", package = "mcbridge-core" }
+mccore = { path = "crates/core", package = "mcbridge-core" }
 mcp = { path = "crates/mcp", package = "mcbridge-mcp" }
 http = { path = "crates/http", package = "mcbridge-http" }
 auth = { path = "crates/auth", package = "mcbridge-auth" }
-raknet = { path = "crates/raknet", package = "mcbridge-raknet" }
+nethernet = { path = "crates/nethernet", package = "mcbridge-nethernet" }
 bedrock = { path = "crates/bedrock", package = "mcbridge-bedrock" }
 java = { path = "crates/java", package = "mcbridge-java" }
 
