@@ -73,11 +73,22 @@ Diagnostics: `mcbridge ping bedrock <host:port>`, `mcbridge ping java <host[:por
 ```
 cargo test --workspace                                   # unit and loopback tests
 cargo clippy --workspace --all-targets -- -D warnings
-docker compose -f test/compose.yml up -d                 # offline Bedrock (NetherNet, 19140) and Java (25570)
+docker compose -f test/compose.yml up -d                 # offline Bedrock (NetherNet, 19140) and Java 26.3 (25570)
 MCBRIDGE_BDS=127.0.0.1:19140  cargo test -p mcbridge-bedrock   --test bds     -- --ignored --test-threads 1
 MCBRIDGE_BDS=127.0.0.1:19140  cargo test -p mcbridge-nethernet --test interop -- --ignored
 MCBRIDGE_JAVA=127.0.0.1:25570 cargo test -p mcbridge-java live_ -- --ignored
 ```
+
+The Java test server runs the release in `MCBRIDGE_JAVA_VERSION` (default 26.3), with a world per release in
+`test/data/java-<version>`. The live tests' bot declares the protocol in `MCBRIDGE_JAVA_PROTOCOL` (default
+777), which must match:
+
+```
+MCBRIDGE_JAVA_VERSION=26.4.1 docker compose -f test/compose.yml up -d java
+MCBRIDGE_JAVA=127.0.0.1:25570 MCBRIDGE_JAVA_PROTOCOL=779 cargo test -p mcbridge-java live_ -- --ignored
+```
+
+Supported Java releases and their data: `crates/java/data/README.md`.
 
 The Bedrock test server uses host networking and owns UDP 7551 (LAN discovery). Stop it before testing with
 a real Bedrock client on this machine: `docker compose -f test/compose.yml stop bedrock`.

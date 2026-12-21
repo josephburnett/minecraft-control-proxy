@@ -1,6 +1,10 @@
 # Offline-mode servers for integration tests. Start with:
 #   docker compose -f test/compose.yml up -d
 # Bedrock: tcp+udp 127.0.0.1:19140 (NetherNet)   Java: tcp 127.0.0.1:25570
+# The Java release is MCBRIDGE_JAVA_VERSION (default 26.3), e.g.
+#   MCBRIDGE_JAVA_VERSION=26.4.1 docker compose -f test/compose.yml up -d java
+# Each release keeps its own world in test/data/java-<version>: a world opened by a newer
+# release cannot be opened by an older one.
 # Bedrock 1.26+ is NetherNet only (TCP signaling + UDP WebRTC on the server port) and defaults
 # allow-list to true, which offline mode forbids. The Bedrock service uses host networking so ICE
 # candidates are reachable; it listens on 19140 to leave 19132 free for the proxy.
@@ -32,7 +36,7 @@ services:
       EULA: "TRUE"
       ONLINE_MODE: "false"
       TYPE: VANILLA
-      VERSION: LATEST
+      VERSION: ${MCBRIDGE_JAVA_VERSION:-26.3}
       MODE: creative
       LEVEL_TYPE: flat
       # Offline-mode UUID of the player name "mcbridge" (what our dialer logs in as); the
@@ -43,4 +47,4 @@ services:
     ports:
       - "127.0.0.1:25570:25565"
     volumes:
-      - ./data/java:/data
+      - ./data/java-${MCBRIDGE_JAVA_VERSION:-26.3}:/data
