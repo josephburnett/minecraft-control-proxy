@@ -15,11 +15,28 @@ pub const DEFAULT_PORT: u16 = 25565;
 const DNS_TIMEOUT: Duration = Duration::from_secs(3);
 const TYPE_SRV: u16 = 33;
 
-/// Parse `host:port`, `host`, `[v6]:port` (port defaults to 25565).
+/// Parse `host:port`, `host`, `[v6]:port` or a bare IPv6 literal (port defaults to 25565).
 pub fn parse_address(address: &str) -> Result<(String, u16), mccore::Error> {
-    auth::Upstream::parse(address, DEFAULT_PORT)
-        .map(|u| (u.host, u.port))
-        .map_err(|e| mccore::Error::Invalid(e.to_string()))
+    let address = address.trim();
+    let bad = || mccore::Error::Invalid(format!("unparseable server address {address:?}"));
+    let port = |p: &str| p.parse::<u16>().map_err(|_| bad());
+    if let Some(rest) = address.strip_prefix('[') {
+        let (host, after) = rest.split_once(']').ok_or_else(bad)?;
+        let port = match after.strip_prefix(':') {
+            Some(p) => port(p)?,
+            None if after.is_empty() => DEFAULT_PORT,
+            None => return Err(bad()),
+        };
+        return Ok((host.to_string(), port));
+    }
+    match address.rsplit_once(':') {
+        _ if address.is_empty() => Err(bad()),
+        // More than one colon without brackets: a bare IPv6 literal.
+        Some((h, _)) if h.contains(':') => Ok((address.to_string(), DEFAULT_PORT)),
+        Some((h, p)) if !h.is_empty() => Ok((h.to_string(), port(p)?)),
+        Some(_) => Err(bad()),
+        None => Ok((address.to_string(), DEFAULT_PORT)),
+    }
 }
 
 /// Resolve a configured address to the host and port to connect to (SRV applied).
@@ -174,7 +191,22 @@ mod tests {
             parse_address("1.2.3.4:25570").unwrap(),
             ("1.2.3.4".into(), 25570)
         );
+        assert_eq!(
+            parse_address("[2001:db8::1]:25571").unwrap(),
+            ("2001:db8::1".into(), 25571)
+        );
+        assert_eq!(
+            parse_address("[2001:db8::1]").unwrap(),
+            ("2001:db8::1".into(), 25565)
+        );
+        assert_eq!(
+            parse_address("2001:db8::1").unwrap(),
+            ("2001:db8::1".into(), 25565)
+        );
         assert!(parse_address("").is_err());
+        assert!(parse_address("h:notaport").is_err());
+        assert!(parse_address(":25565").is_err());
+        assert!(parse_address("[::1]x").is_err());
     }
 
     #[test]

@@ -21,14 +21,12 @@ fn temp_cache() -> CacheDir {
 
 fn test_config(srv: &TestServer) -> Config {
     Config {
-        realm_join_deadline: std::time::Duration::from_secs(10),
         live_device_code_url: srv.url("/live/oauth20_connect.srf"),
         live_token_url: srv.url("/live/oauth20_token.srf"),
         xbl_user_authenticate_url: srv.url("/xbl/user/authenticate"),
         xsts_authorize_url: srv.url("/xsts/xsts/authorize"),
         minecraft_services_base: srv.url("/mcs"),
         session_server_base: srv.url("/session"),
-        java_realms_base: srv.url("/pcrealms"),
         ..Config::default()
     }
 }
@@ -259,7 +257,7 @@ fn java_routes(srv: &TestServer) {
 }
 
 #[tokio::test]
-async fn java_login_session_and_realms() {
+async fn java_login_and_session_join() {
     let srv = TestServer::start().await;
     let cache = temp_cache();
     write_live_cache(&cache, 3600);
@@ -308,58 +306,6 @@ async fn java_login_session_and_realms() {
     assert_eq!(
         join.json(),
         json!({"accessToken": "mc-access", "selectedProfile": "069a79f444e94726a5befca90e38aaf5", "serverId": "-4fc1d8a3e2b0"})
-    );
-
-    // Realms.
-    let cookie = "sid=token:mc-access:069a79f444e94726a5befca90e38aaf5; user=Notch; version=26.3";
-    srv.route(
-        "GET",
-        "/pcrealms/worlds",
-        Canned::json(200, &json!({"servers": [{"id": 1234567, "remoteSubscriptionId": "x", "owner": "Notch", "ownerUUID": "069a79f444e94726a5befca90e38aaf5",
-                                               "name": "Java Realm", "motd": "hi", "state": "OPEN", "worldType": "NORMAL"}]})),
-    );
-    srv.route(
-        "GET",
-        "/pcrealms/worlds/v1/1234567/join/pc",
-        Canned::new(503, "Retry again later").header("Retry-After", "0"),
-    );
-    srv.route(
-        "GET",
-        "/pcrealms/worlds/v1/1234567/join/pc",
-        Canned::json(
-            200,
-            &json!({"address": "java.realms.example:25599", "pendingUpdate": false}),
-        ),
-    );
-    let list = account.realms_list().await.unwrap();
-    assert_eq!(
-        list,
-        [RealmInfo {
-            id: 1234567,
-            name: "Java Realm".into(),
-            owner: "Notch".into(),
-            state: "OPEN".into()
-        }]
-    );
-    let up = account.realm_address(1234567).await.unwrap();
-    assert_eq!(
-        up,
-        Upstream {
-            host: "java.realms.example".into(),
-            port: 25599
-        }
-    );
-    for r in srv
-        .requests()
-        .iter()
-        .filter(|r| r.path().starts_with("/pcrealms/"))
-    {
-        assert_eq!(r.header("cookie"), Some(cookie));
-    }
-    assert_eq!(
-        srv.requests_to("GET", "/pcrealms/worlds/v1/1234567/join/pc")
-            .len(),
-        2
     );
 
     // Restart: the cached Minecraft token is reused without any network call.
@@ -485,35 +431,6 @@ async fn java_has_joined() {
 // ---- Pieces -------------------------------------------------------------------------------
 
 #[test]
-fn upstream_parse() {
-    assert_eq!(
-        Upstream::parse("1.2.3.4:25570", 1).unwrap(),
-        Upstream {
-            host: "1.2.3.4".into(),
-            port: 25570
-        }
-    );
-    assert_eq!(Upstream::parse("host.example", 25565).unwrap().port, 25565);
-    assert_eq!(
-        Upstream::parse("[2001:db8::1]:25571", 1).unwrap(),
-        Upstream {
-            host: "2001:db8::1".into(),
-            port: 25571
-        }
-    );
-    assert_eq!(
-        Upstream::parse("2001:db8::1", 7).unwrap(),
-        Upstream {
-            host: "2001:db8::1".into(),
-            port: 7
-        }
-    );
-    assert!(Upstream::parse("", 1).is_err());
-    assert!(Upstream::parse("h:notaport", 1).is_err());
-    assert!(Upstream::parse(":25565", 1).is_err());
-}
-
-#[test]
 fn xbl3_header_format() {
     assert_eq!(xbox::xbl3_header("uhs", "token"), "XBL3.0 x=uhs;token");
     let t = xbox::XasToken::from_wire(&xas(
@@ -551,7 +468,4 @@ async fn live_java() {
         .await
         .unwrap();
     eprintln!("profile: {:?}", account.profile());
-    for r in account.realms_list().await.unwrap() {
-        eprintln!("realm: {r:?}");
-    }
 }

@@ -1,19 +1,17 @@
 //! Minecraft account: Live -> XBL user token -> XSTS (`rp://api.minecraftservices.com/`) ->
-//! `login_with_xbox` -> profile; session server `join`/`hasJoined`; Realms.
+//! `login_with_xbox` -> profile; session server `join`/`hasJoined`.
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::live::{self, LiveToken};
 use crate::util::{now_unix, read_cache, write_cache};
-use crate::{CacheDir, Config, Error, Prompt, RealmInfo, Upstream, status_error, xbox};
+use crate::{CacheDir, Config, Error, Prompt, status_error, xbox};
 
 /// Relying party of the Minecraft services API.
 pub const MINECRAFT_SERVICES_RP: &str = "rp://api.minecraftservices.com/";
-const REALMS_DEFAULT_RETRY: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
@@ -156,8 +154,8 @@ impl Account {
         &self.profile
     }
 
-    /// Minecraft access token as of login (valid ~24h). Session and Realms calls made through
-    /// this account refresh it themselves.
+    /// Minecraft access token as of login (valid ~24h). Session calls made through this
+    /// account refresh it themselves.
     pub fn access_token(&self) -> &str {
         &self.access_token
     }
@@ -200,88 +198,6 @@ impl Account {
         }
         Ok(())
     }
-
-    fn realms_cookie(&self, token: &str) -> String {
-        format!(
-            "sid=token:{token}:{}; user={}; version={}",
-            self.profile.id, self.profile.name, self.cfg.java_client_version
-        )
-    }
-
-    async fn realms_get(&self, path: &str) -> Result<http::Response, Error> {
-        let token = self.current_access_token().await?;
-        let url = format!("{}{path}", self.cfg.java_realms_base.trim_end_matches('/'));
-        Ok(self
-            .cfg
-            .http
-            .send(http::Request::get(url).header("Cookie", self.realms_cookie(&token)))
-            .await?)
-    }
-
-    /// Join a Realm (`GET /worlds/v1/<id>/join/pc`), retrying while it starts (503).
-    pub async fn realm_address(&self, realm_id: i64) -> Result<Upstream, Error> {
-        let deadline = tokio::time::Instant::now() + self.cfg.realm_join_deadline;
-        loop {
-            let resp = self
-                .realms_get(&format!("/worlds/v1/{realm_id}/join/pc"))
-                .await?;
-            match resp.status {
-                200..=299 => {
-                    let v: Value = resp.json()?;
-                    return Upstream::parse(v["address"].as_str().unwrap_or_default(), 25565);
-                }
-                503 => {
-                    let wait = resp
-                        .header("retry-after")
-                        .and_then(|v| v.trim().parse::<u64>().ok())
-                        .map(|s| Duration::from_secs(s.min(60)))
-                        .unwrap_or(REALMS_DEFAULT_RETRY);
-                    if tokio::time::Instant::now() + wait > deadline {
-                        return Err(Error::Http(format!(
-                            "Realm {realm_id} did not start in time"
-                        )));
-                    }
-                    log::info!("Realm {realm_id} is starting; retrying in {wait:?}");
-                    tokio::time::sleep(wait).await;
-                }
-                403 => {
-                    return Err(Error::Denied(format!(
-                        "not allowed to join Realm {realm_id}: {}",
-                        resp.text()
-                    )));
-                }
-                404 => return Err(Error::Protocol(format!("Realm {realm_id} not found"))),
-                _ => return Err(status_error("join Realm", &resp)),
-            }
-        }
-    }
-
-    /// Realms this account can see: `GET /worlds`.
-    pub async fn realms_list(&self) -> Result<Vec<RealmInfo>, Error> {
-        let resp = self.realms_get("/worlds").await?;
-        if !resp.is_success() {
-            return Err(status_error("list Realms", &resp));
-        }
-        Ok(parse_realm_list(&resp.json()?))
-    }
-}
-
-fn parse_realm_list(v: &Value) -> Vec<RealmInfo> {
-    v["servers"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|r| {
-                    Some(RealmInfo {
-                        id: r["id"].as_i64()?,
-                        name: r["name"].as_str().unwrap_or_default().to_string(),
-                        owner: r["owner"].as_str().unwrap_or_default().to_string(),
-                        state: r["state"].as_str().unwrap_or_default().to_string(),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// Session server `hasJoined` used by the proxy's listener when `online_mode` is set.
