@@ -13,11 +13,16 @@
 //! `configuration_acknowledged` (play -> configuration) and `finish_configuration`
 //! (configuration -> play); clientbound `start_configuration` and `finish_configuration`.
 //! Framing does not change after login, so only the watched-id tables depend on it.
+//!
+//! Both legs speak the session's [`Version`]. Each packet's wire id is mapped to its internal
+//! id ([`ids`]) with one table lookup, and only internal ids are matched; injected packets carry
+//! internal ids and are renumbered to wire ids before they are framed.
 
+use crate::codec::{Reader, Writer};
 use crate::observe::{Dir, Observer};
-use crate::packets::ids;
-use crate::packets::packet_id;
+use crate::packets::{Space, ids, packet_id};
 use crate::session::{Leg, Phase};
+use crate::version::Version;
 use mccore::Error;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -26,7 +31,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 /// A packet to send to the server as if the client sent it.
 pub struct Injection {
-    /// `VarInt id | fields`.
+    /// `VarInt id | fields`, with the internal (play, serverbound) id: what
+    /// [`crate::packets::Packet::encode`] produces.
     pub packet: Vec<u8>,
     /// Told when the packet was written (or why it was not).
     pub done: Option<oneshot::Sender<Result<(), Error>>>,
@@ -83,6 +89,24 @@ fn next_clientbound(phase: Phase, id: i32) -> (Phase, bool) {
     }
 }
 
+/// Renumber a packet from its internal id to `v`'s wire id in `space`.
+pub fn to_wire(v: &Version, space: Space, packet: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut r = Reader::new(packet);
+    let internal = r
+        .varint()
+        .map_err(|e| Error::Protocol(format!("injected packet: {e}")))?;
+    let wire = v.wire_id(space, internal).ok_or_else(|| {
+        let name = crate::packets::internal_name(space, internal).unwrap_or("unknown");
+        Error::Unsupported(format!("{name} does not exist in {}", v.name()))
+    })?;
+    if wire == internal {
+        return Ok(packet.to_vec());
+    }
+    let mut w = Writer::with_capacity(packet.len() + 1);
+    w.varint(wire).bytes(r.rest());
+    Ok(w.into_inner())
+}
+
 const READ_CHUNK: usize = 32 * 1024;
 
 enum Stop {
@@ -98,6 +122,7 @@ async fn client_to_server<CR, UW>(
     writer: &mut UW,
     outbound: &mut crate::frame::Outbound,
     mut phase: Phase,
+    v: &'static Version,
     observer: &Observer,
     phase_cell: &PhaseCell,
     inject: &mut mpsc::Receiver<Injection>,
@@ -131,7 +156,8 @@ where
                     Ok(None) => break,
                     Err(e) => return end(format!("client stream: {e}")),
                 };
-                let id = packet_id(&p).unwrap_or(-1);
+                let wire = packet_id(&p).unwrap_or(-1);
+                let id = v.internal_id(Space::new(phase, Dir::Serverbound), wire);
                 outbound.encode_into(&p, &mut out);
                 if Observer::watches(Dir::Serverbound, phase, id) {
                     watched.push((phase, p));
@@ -148,7 +174,7 @@ where
                 });
             }
             for (ph, p) in watched.drain(..) {
-                observer.observe(Dir::Serverbound, ph, &p);
+                observer.observe(v, Dir::Serverbound, ph, &p);
             }
         }
         tokio::select! {
@@ -172,8 +198,17 @@ where
                     }
                     continue;
                 }
+                let packet = match to_wire(v, Space::new(Phase::Play, Dir::Serverbound), &inj.packet) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        if let Some(done) = inj.done {
+                            let _ = done.send(Err(e));
+                        }
+                        continue;
+                    }
+                };
                 out.clear();
-                outbound.encode_into(&inj.packet, &mut out);
+                outbound.encode_into(&packet, &mut out);
                 let res = writer.write_all(&out).await;
                 let failed = res.as_ref().err().map(|e| format!("server write: {e}"));
                 if let Some(done) = inj.done {
@@ -188,12 +223,14 @@ where
 }
 
 /// Server to client.
+#[allow(clippy::too_many_arguments)]
 async fn server_to_client<UR, CW>(
     reader: &mut UR,
     inbound: &mut crate::frame::Inbound,
     writer: &mut CW,
     outbound: &mut crate::frame::Outbound,
     mut phase: Phase,
+    v: &'static Version,
     observer: &Observer,
     stop: &mut watch::Receiver<bool>,
 ) -> Stop
@@ -221,7 +258,8 @@ where
                     Ok(None) => break,
                     Err(e) => return end(format!("server stream: {e}")),
                 };
-                let id = packet_id(&p).unwrap_or(-1);
+                let wire = packet_id(&p).unwrap_or(-1);
+                let id = v.internal_id(Space::new(phase, Dir::Clientbound), wire);
                 outbound.encode_into(&p, &mut out);
                 if Observer::watches(Dir::Clientbound, phase, id) {
                     watched.push((phase, p));
@@ -242,7 +280,7 @@ where
                 });
             }
             for (ph, p) in watched.drain(..) {
-                observer.observe(Dir::Clientbound, ph, &p);
+                observer.observe(v, Dir::Clientbound, ph, &p);
             }
             if disconnect {
                 return end("server sent disconnect".into());
@@ -262,7 +300,8 @@ where
 }
 
 /// Relay until either side closes, errors or the server sends `disconnect`; then close both
-/// legs. Both legs must have finished login (configuration state).
+/// legs. Both legs must have finished login (configuration state) and speak the same version
+/// (the client leg's is used).
 pub async fn run<CR, CW, UR, UW>(
     client: Leg<CR, CW>,
     upstream: Leg<UR, UW>,
@@ -278,6 +317,14 @@ where
 {
     let (stop_tx, stop_rx) = watch::channel(false);
     let stop_tx = Arc::new(stop_tx);
+    let v = client.version;
+    if upstream.version != v {
+        log::warn!(
+            "relay: client speaks {}, upstream leg {}; using the client's",
+            v.name(),
+            upstream.version.name()
+        );
+    }
     let Leg {
         reader: mut c_r,
         writer: mut c_w,
@@ -305,6 +352,7 @@ where
             &mut u_w,
             &mut u_out,
             c_phase,
+            v,
             &obs,
             &phase_cell,
             &mut inject,
@@ -321,7 +369,7 @@ where
     let tx = stop_tx;
     let s2c = tokio::spawn(async move {
         let r = server_to_client(
-            &mut u_r, &mut u_in, &mut c_w, &mut c_out, u_phase, &obs, &mut stop,
+            &mut u_r, &mut u_in, &mut c_w, &mut c_out, u_phase, v, &obs, &mut stop,
         )
         .await;
         let _ = tx.send(true);
@@ -418,8 +466,16 @@ pub(crate) mod tests {
     /// Relay between an in-memory client and server, both legs in configuration. The
     /// upstream leg is encrypted and compressed (threshold 64), the client leg is plain.
     pub fn harness() -> Harness {
-        let (client, mut c_leg) = pair("proxy", "client");
+        harness_for(crate::version::oldest())
+    }
+
+    /// [`harness`] with every leg speaking `v`.
+    pub fn harness_for(v: &'static Version) -> Harness {
+        let (mut client, mut c_leg) = pair("proxy", "client");
         let (mut u_leg, mut server) = pair("server", "proxy");
+        for leg in [&mut client, &mut c_leg, &mut u_leg, &mut server] {
+            leg.version = v;
+        }
         let secret = [9u8; 16];
         for leg in [&mut u_leg, &mut server] {
             leg.inbound.enable_encryption(&secret);
@@ -588,6 +644,89 @@ pub(crate) mod tests {
             &s.event,
             Event::Disconnected { reason } if reason == "bye"
         )));
+    }
+
+    /// A 26.4.1 session: clientbound play ids differ from the internal ones. The relay forwards
+    /// the wire bytes unchanged, tracks phases by internal id, the observer decodes with 779's
+    /// ids, and injected (internal-id) packets are renumbered.
+    #[tokio::test]
+    async fn session_in_a_renumbered_version() {
+        let v = crate::version::by_protocol(779).unwrap();
+        let mut h = harness_for(v);
+        let wire = |p: Vec<u8>| to_wire(v, Space::new(Phase::Play, Dir::Clientbound), &p).unwrap();
+        let start_config = wire(vec![ids::play::clientbound::START_CONFIGURATION as u8]);
+        assert_ne!(
+            start_config[0] as i32,
+            ids::play::clientbound::START_CONFIGURATION
+        );
+        let s2c: Vec<Vec<u8>> = vec![
+            dimension_registry(),
+            vec![ids::configuration::clientbound::FINISH_CONFIGURATION as u8],
+            wire(login_packet()),
+            wire(chat("hello 779")),
+            // The internal id of `start_configuration` is some other packet in 779: no effect.
+            vec![ids::play::clientbound::START_CONFIGURATION as u8, 0],
+            wire(chat("still play")),
+        ];
+        h.client
+            .send(&[ids::configuration::serverbound::FINISH_CONFIGURATION as u8])
+            .await
+            .unwrap();
+        assert_eq!(recv_all(&mut h.server, 1).await.len(), 1);
+        for p in &s2c {
+            h.server.send(p).await.unwrap();
+        }
+        assert_eq!(recv_all(&mut h.client, s2c.len()).await, s2c);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(h.snapshot.get().status, Status::Connected);
+        let msgs: Vec<String> = h
+            .events
+            .since(0, 1000)
+            .into_iter()
+            .filter_map(|s| match s.event {
+                Event::Message { message, .. } => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(msgs, vec!["hello 779".to_string(), "still play".into()]);
+        assert_eq!(h.observer.decode_errors(), 0);
+
+        // Injection: internal ids in, the version's wire ids out.
+        let cmd = ChatCommand {
+            command: "time set day".into(),
+        };
+        inject(&h.inject, cmd.encode()).await.unwrap();
+        let got = h.server.recv("injected").await.unwrap();
+        assert_eq!(got, cmd.encode_for(v).unwrap());
+        assert_eq!(ChatCommand::decode_for(v, &got).unwrap(), cmd);
+
+        // `start_configuration` by its 779 wire id switches the clientbound direction.
+        h.server.send(&start_config).await.unwrap();
+        h.server.send(&chat("in configuration")).await.unwrap();
+        assert_eq!(recv_all(&mut h.client, 2).await.len(), 2);
+    }
+
+    #[test]
+    fn to_wire_renumbers_and_rejects_missing_packets() {
+        let v = crate::version::by_protocol(779).unwrap();
+        let cb = Space::new(Phase::Play, Dir::Clientbound);
+        let p = chat("x");
+        let w = to_wire(v, cb, &p).unwrap();
+        assert_eq!(
+            w[0] as i32,
+            v.wire_id(cb, ids::play::clientbound::SYSTEM_CHAT).unwrap()
+        );
+        assert_eq!(w[1..], p[1..]);
+        assert_eq!(to_wire(crate::version::oldest(), cb, &p).unwrap(), p);
+        let mut motion = Writer::new();
+        motion.varint(ids::play::clientbound::ADD_ENTITY_MOTION);
+        let motion = motion.into_inner();
+        let e = to_wire(crate::version::oldest(), cb, &motion).unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("add_entity_motion does not exist in 26.3"),
+            "{e}"
+        );
     }
 
     async fn inject(tx: &mpsc::Sender<Injection>, packet: Vec<u8>) -> Result<(), Error> {

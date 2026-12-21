@@ -4,6 +4,7 @@
 //! [`Reader`] is a bounds-checked cursor over a byte slice; every read returns an [`Error`]
 //! instead of panicking on malformed input. [`Writer`] appends to a `Vec<u8>`.
 
+use crate::version::Version;
 use mccore::BlockPos;
 use std::fmt;
 use uuid::Uuid;
@@ -42,6 +43,11 @@ pub enum Error {
     UnsupportedComponent(i32),
     /// zlib error or size mismatch.
     Compression(String),
+    /// The packet does not exist in the session's version.
+    NotInVersion {
+        packet: &'static str,
+        version: &'static str,
+    },
 }
 
 impl fmt::Display for Error {
@@ -67,6 +73,9 @@ impl fmt::Display for Error {
             Error::TrailingBytes(n) => write!(f, "{n} trailing bytes"),
             Error::UnsupportedComponent(id) => write!(f, "unsupported data component {id}"),
             Error::Compression(s) => write!(f, "compression: {s}"),
+            Error::NotInVersion { packet, version } => {
+                write!(f, "{packet} does not exist in {version}")
+            }
         }
     }
 }
@@ -147,11 +156,27 @@ fn utf16_len(s: &str) -> usize {
 pub struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
+    version: &'static Version,
 }
 
 impl<'a> Reader<'a> {
+    /// A reader whose version context is [`crate::version::oldest`].
     pub fn new(buf: &'a [u8]) -> Reader<'a> {
-        Reader { buf, pos: 0 }
+        Reader::with_version(buf, crate::version::oldest())
+    }
+
+    /// A reader that resolves version-specific registries (data component types) in `version`.
+    pub fn with_version(buf: &'a [u8], version: &'static Version) -> Reader<'a> {
+        Reader {
+            buf,
+            pos: 0,
+            version,
+        }
+    }
+
+    /// The version this reader decodes for.
+    pub fn version(&self) -> &'static Version {
+        self.version
     }
 
     pub fn position(&self) -> usize {

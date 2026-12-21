@@ -1,8 +1,9 @@
 //! Observation: decoded copies of watched packets -> [`SnapshotStore`], [`World`], [`EventLog`].
 //!
-//! The relay calls [`Observer::watches`] (a match on state, direction and id, nothing else)
-//! for every packet and hands only watched ones to [`Observer::observe`], after the original
-//! bytes were forwarded. Decoding happens outside every lock; decode errors are logged at
+//! The relay calls [`Observer::watches`] (a match on state, direction and internal id, nothing
+//! else) for every packet and hands only watched ones to [`Observer::observe`] with the
+//! session's [`Version`], after the original bytes were forwarded. Packets are decoded with that
+//! version's wire ids and registries, and text is rendered with its translations. Decoding happens outside every lock; decode errors are logged at
 //! debug level and counted ([`Observer::decode_errors`]), never propagated.
 //!
 //! Conventions:
@@ -22,10 +23,10 @@ use crate::nbt;
 use crate::packets::config::{DimensionType, RegistryData};
 use crate::packets::ids;
 use crate::packets::play::{self, ChatTypeRef};
-use crate::packets::{Packet, Text, split_id};
-use crate::registry;
+use crate::packets::{Packet, Space, Text, split_id};
 use crate::session::Phase;
 use crate::text;
+use crate::version::Version;
 use mccore::{
     BlockPos, Dimension, Entity, Event, EventLog, ItemStack, PlayerInfo, SnapshotStore, Status,
     Vec3, World,
@@ -37,13 +38,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 /// Direction a packet travels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Dir {
-    /// Server to client.
-    Clientbound,
-    /// Client to server.
-    Serverbound,
-}
+pub use crate::packets::Direction as Dir;
 
 /// One `system_chat` line (not overlay), delivered to a waiting command.
 #[derive(Debug, Clone, PartialEq)]
@@ -151,7 +146,7 @@ impl Observer {
         *lock(&self.feedback) = None;
     }
 
-    /// Is this packet decoded at all? Cheap: a match on the id.
+    /// Is this packet decoded at all? Cheap: a match on the internal id.
     pub fn watches(dir: Dir, phase: Phase, id: i32) -> bool {
         use ids::configuration::clientbound as ccb;
         use ids::play::{clientbound as cb, serverbound as sb};
@@ -205,20 +200,26 @@ impl Observer {
         }
     }
 
-    /// Observe one watched packet (a copy; the original was already forwarded).
-    pub fn observe(&self, dir: Dir, phase: Phase, packet: &[u8]) {
-        let Ok((id, _)) = split_id(packet) else {
+    /// Observe one watched packet (a copy, with `v`'s wire id; the original was already
+    /// forwarded).
+    pub fn observe(&self, v: &'static Version, dir: Dir, phase: Phase, packet: &[u8]) {
+        let Ok((wire, _)) = split_id(packet) else {
             return;
         };
+        let id = v.internal_id(Space::new(phase, dir), wire);
         let result = match (dir, phase) {
-            (Dir::Clientbound, Phase::Configuration) => self.config_clientbound(id, packet),
-            (Dir::Clientbound, Phase::Play) => self.play_clientbound(id, packet),
-            (Dir::Serverbound, Phase::Play) => self.play_serverbound(id, packet),
+            (Dir::Clientbound, Phase::Configuration) => self.config_clientbound(v, id, packet),
+            (Dir::Clientbound, Phase::Play) => self.play_clientbound(v, id, packet),
+            (Dir::Serverbound, Phase::Play) => self.play_serverbound(v, id, packet),
             _ => Ok(()),
         };
         if let Err(e) = result {
             self.decode_errors.fetch_add(1, Ordering::Relaxed);
-            log::debug!("observe {dir:?} {phase:?} packet {id:#04x}: {e}");
+            let name = crate::packets::internal_name(Space::new(phase, dir), id).unwrap_or("?");
+            log::debug!(
+                "observe {} {dir:?} {phase:?} packet {wire:#04x} ({name}): {e}",
+                v.name()
+            );
         }
     }
 
@@ -226,18 +227,23 @@ impl Observer {
         self.events.push(e);
     }
 
-    fn config_clientbound(&self, id: i32, p: &[u8]) -> crate::codec::Result<()> {
+    fn config_clientbound(
+        &self,
+        v: &'static Version,
+        id: i32,
+        p: &[u8],
+    ) -> crate::codec::Result<()> {
         use ids::configuration::clientbound as ccb;
         match id {
             ccb::REGISTRY_DATA => {
                 // Peek the registry name; only a few registries matter.
-                let mut r = Reader::new(p);
+                let mut r = Reader::with_version(p, v);
                 r.varint()?;
                 let name = r.identifier()?;
                 if name != RegistryData::DIMENSION_TYPE && name != RegistryData::CHAT_TYPE {
                     return Ok(());
                 }
-                let reg = RegistryData::decode(p)?;
+                let reg = RegistryData::decode_for(v, p)?;
                 let mut st = lock(&self.state);
                 if name == RegistryData::DIMENSION_TYPE {
                     let (types, unknown) = reg.dimension_types();
@@ -250,9 +256,9 @@ impl Observer {
                 }
             }
             ccb::DISCONNECT => {
-                let d = crate::packets::config::Disconnect::decode(p)?;
+                let d = crate::packets::config::Disconnect::decode_for(v, p)?;
                 self.push(Event::Disconnected {
-                    reason: d.0.0.plain(),
+                    reason: d.0.0.plain_in(v.lang()),
                 });
             }
             _ => {}
@@ -302,11 +308,11 @@ impl Observer {
         self.dimension()
     }
 
-    fn play_clientbound(&self, id: i32, p: &[u8]) -> crate::codec::Result<()> {
+    fn play_clientbound(&self, v: &'static Version, id: i32, p: &[u8]) -> crate::codec::Result<()> {
         use ids::play::clientbound as cb;
         match id {
             cb::LOGIN => {
-                let l = play::Login::decode(p)?;
+                let l = play::Login::decode_for(v, p)?;
                 lock(&self.state).own_entity = Some(l.entity_id);
                 self.enter_dimension(&l.spawn, true);
                 let became_connected = self.snapshot.update(|s| {
@@ -322,11 +328,11 @@ impl Observer {
                 }
             }
             cb::RESPAWN => {
-                let r = play::Respawn::decode(p)?;
+                let r = play::Respawn::decode_for(v, p)?;
                 self.enter_dimension(&r.spawn, false);
             }
             cb::PLAYER_POSITION => {
-                let t = play::PlayerPosition::decode(p)?;
+                let t = play::PlayerPosition::decode_for(v, p)?;
                 let (pos, yaw, pitch) = {
                     let mut st = lock(&self.state);
                     st.learned.last_teleport_id = Some(t.teleport_id);
@@ -350,7 +356,7 @@ impl Observer {
                 });
             }
             cb::SET_HEALTH => {
-                let h = play::SetHealth::decode(p)?;
+                let h = play::SetHealth::decode_for(v, p)?;
                 let changed = {
                     let mut st = lock(&self.state);
                     let changed = st.health != Some(h.health);
@@ -363,7 +369,7 @@ impl Observer {
                 }
             }
             cb::SET_TIME => {
-                let t = play::SetTime::decode(p)?;
+                let t = play::SetTime::decode_for(v, p)?;
                 // The first clock is the current dimension's day clock (the server sends the
                 // clocks of the player's level; the overworld sends exactly one).
                 let Some(clock) = t.clocks.first() else {
@@ -386,8 +392,8 @@ impl Observer {
                 }
             }
             cb::SYSTEM_CHAT => {
-                let c = play::SystemChat::decode(p)?;
-                let message = c.content.plain();
+                let c = play::SystemChat::decode_for(v, p)?;
+                let message = c.content.plain_in(v.lang());
                 if c.overlay {
                     self.push(Event::Message {
                         kind: "action_bar".into(),
@@ -414,16 +420,16 @@ impl Observer {
                 });
             }
             cb::PLAYER_CHAT => {
-                let c = play::PlayerChat::decode(p)?;
+                let c = play::PlayerChat::decode_for(v, p)?;
                 let content = c
                     .unsigned_content
                     .as_ref()
-                    .map(Text::plain)
+                    .map(|t| t.plain_in(v.lang()))
                     .unwrap_or_else(|| c.message.clone());
-                let sender = c.sender_name.plain();
+                let sender = c.sender_name.plain_in(v.lang());
                 let own = lock(&self.state).own_uuid == Some(c.sender);
                 let message =
-                    self.render_chat(&c.chat_type, &sender, c.target_name.as_ref(), &content);
+                    self.render_chat(v, &c.chat_type, &sender, c.target_name.as_ref(), &content);
                 self.push(Event::Chat {
                     source: Some(sender),
                     message,
@@ -431,13 +437,14 @@ impl Observer {
                 });
             }
             cb::DISGUISED_CHAT => {
-                let c = play::DisguisedChat::decode(p)?;
-                let sender = c.sender_name.plain();
+                let c = play::DisguisedChat::decode_for(v, p)?;
+                let sender = c.sender_name.plain_in(v.lang());
                 let message = self.render_chat(
+                    v,
                     &c.chat_type,
                     &sender,
                     c.target_name.as_ref(),
-                    &c.message.plain(),
+                    &c.message.plain_in(v.lang()),
                 );
                 self.push(Event::Chat {
                     source: Some(sender),
@@ -446,7 +453,7 @@ impl Observer {
                 });
             }
             cb::PLAYER_INFO_UPDATE => {
-                let u = play::PlayerInfoUpdate::decode(p)?;
+                let u = play::PlayerInfoUpdate::decode_for(v, p)?;
                 let mut joined = Vec::new();
                 let mut own_mode = None;
                 {
@@ -482,7 +489,7 @@ impl Observer {
                 }
             }
             cb::PLAYER_INFO_REMOVE => {
-                let r = play::PlayerInfoRemove::decode(p)?;
+                let r = play::PlayerInfoRemove::decode_for(v, p)?;
                 let mut left = Vec::new();
                 {
                     let mut st = lock(&self.state);
@@ -503,8 +510,9 @@ impl Observer {
                 }
             }
             cb::ADD_ENTITY => {
-                let a = play::AddEntity::decode(p)?;
-                let kind = registry::entity_types()
+                let a = play::AddEntity::decode_for(v, p)?;
+                let kind = v
+                    .entity_types()
                     .name(a.entity_type)
                     .map(String::from)
                     .unwrap_or_else(|| format!("entity_type#{}", a.entity_type));
@@ -526,7 +534,7 @@ impl Observer {
                 self.push(Event::EntityAdded { entity });
             }
             cb::REMOVE_ENTITIES => {
-                let r = play::RemoveEntities::decode(p)?;
+                let r = play::RemoveEntities::decode_for(v, p)?;
                 let ids: Vec<u64> = r.entity_ids.iter().map(|i| *i as u32 as u64).collect();
                 let removed = self.snapshot.update(|s| {
                     let before: Vec<u64> = s.entities.iter().map(|e| e.id).collect();
@@ -541,15 +549,15 @@ impl Observer {
                 }
             }
             cb::MOVE_ENTITY_POS => {
-                let m = play::MoveEntityPos::decode(p)?;
+                let m = play::MoveEntityPos::decode_for(v, p)?;
                 self.move_entity(m.entity_id, m.delta.total(), false);
             }
             cb::MOVE_ENTITY_POS_ROT => {
-                let m = play::MoveEntityPosRot::decode(p)?;
+                let m = play::MoveEntityPosRot::decode_for(v, p)?;
                 self.move_entity(m.entity_id, m.delta.total(), false);
             }
             cb::TELEPORT_ENTITY => {
-                let t = play::TeleportEntity::decode(p)?;
+                let t = play::TeleportEntity::decode_for(v, p)?;
                 let rel = |b: i32| t.flags & b != 0;
                 if rel(play::relative::X) || rel(play::relative::Y) || rel(play::relative::Z) {
                     let id = t.entity_id as u32 as u64;
@@ -577,26 +585,26 @@ impl Observer {
                 }
             }
             cb::ENTITY_POSITION_SYNC => {
-                let s = play::EntityPositionSync::decode(p)?;
+                let s = play::EntityPositionSync::decode_for(v, p)?;
                 if let Some(end) = s.path.end() {
                     self.move_entity(s.entity_id, end, true);
                 }
             }
             cb::SET_HELD_SLOT => {
-                let h = play::SetHeldSlot::decode(p)?;
+                let h = play::SetHeldSlot::decode_for(v, p)?;
                 self.held_slot(h.slot as u32);
             }
-            cb::CONTAINER_SET_CONTENT => self.container_content(p)?,
+            cb::CONTAINER_SET_CONTENT => self.container_content(v, p)?,
             cb::CONTAINER_SET_SLOT => {
-                let c = play::ContainerSetSlot::decode(p)?;
+                let c = play::ContainerSetSlot::decode_for(v, p)?;
                 if c.window_id == 0 {
-                    self.set_slot(c.slot as i32, c.item.as_ref());
+                    self.set_slot(v, c.slot as i32, c.item.as_ref());
                 }
             }
             cb::SET_PLAYER_INVENTORY => {
                 // VarInt inventory index (0-8 hotbar, 9-35 main, 36-39 armor feet..head,
                 // 40 offhand) and a slot.
-                let mut r = Reader::new(p);
+                let mut r = Reader::with_version(p, v);
                 r.varint()?;
                 let index = r.varint()?;
                 let item = crate::packets::slot::ItemStack::read_slot(&mut r)?;
@@ -607,33 +615,33 @@ impl Observer {
                     40 => 45,
                     _ => return Ok(()),
                 };
-                self.set_slot(slot, item.as_ref());
+                self.set_slot(v, slot, item.as_ref());
             }
             cb::BLOCK_UPDATE => {
-                let b = play::BlockUpdate::decode(p)?;
+                let b = play::BlockUpdate::decode_for(v, p)?;
                 let Some((dim, _)) = self.current_dimension() else {
                     return Ok(());
                 };
-                let (pos, block) = chunk::block_update(&b);
+                let (pos, block) = chunk::block_update(v.blocks(), &b);
                 self.world.set_block(&dim, pos, block.clone());
                 self.push(Event::BlockChanged { pos, block });
             }
             cb::SECTION_BLOCKS_UPDATE => {
-                let u = play::SectionBlocksUpdate::decode(p)?;
+                let u = play::SectionBlocksUpdate::decode_for(v, p)?;
                 let Some((dim, _)) = self.current_dimension() else {
                     return Ok(());
                 };
-                for (pos, block) in chunk::section_updates(&u) {
+                for (pos, block) in chunk::section_updates(v.blocks(), &u) {
                     self.world.set_block(&dim, pos, block.clone());
                     self.push(Event::BlockChanged { pos, block });
                 }
             }
             cb::LEVEL_CHUNK_WITH_LIGHT => {
-                let c = play::LevelChunkWithLight::decode(p)?;
+                let c = play::LevelChunkWithLight::decode_for(v, p)?;
                 let Some((dim, dt)) = self.current_dimension() else {
                     return Ok(());
                 };
-                chunk::apply_chunk(&self.world, &dim, &dt, &c)?;
+                chunk::apply_chunk(&self.world, v.blocks(), &dim, &dt, &c)?;
                 self.push(Event::ChunkLoaded {
                     dimension: dim,
                     cx: c.chunk_x,
@@ -641,7 +649,7 @@ impl Observer {
                 });
             }
             cb::FORGET_LEVEL_CHUNK => {
-                let f = play::ForgetLevelChunk::decode(p)?;
+                let f = play::ForgetLevelChunk::decode_for(v, p)?;
                 let Some((dim, _)) = self.current_dimension() else {
                     return Ok(());
                 };
@@ -653,7 +661,7 @@ impl Observer {
                 });
             }
             cb::SET_TITLE_TEXT | cb::SET_SUBTITLE_TEXT | cb::SET_ACTION_BAR_TEXT => {
-                let mut r = Reader::new(p);
+                let mut r = Reader::with_version(p, v);
                 r.varint()?;
                 let t = Text::read(&mut r)?;
                 let kind = match id {
@@ -663,11 +671,11 @@ impl Observer {
                 };
                 self.push(Event::Message {
                     kind: kind.into(),
-                    message: t.plain(),
+                    message: t.plain_in(v.lang()),
                 });
             }
             cb::GAME_EVENT => {
-                let g = play::GameEvent::decode(p)?;
+                let g = play::GameEvent::decode_for(v, p)?;
                 if g.event == play::GameEvent::CHANGE_GAME_MODE
                     && let Some(m) = play::game_mode(g.value as i32)
                 {
@@ -676,10 +684,10 @@ impl Observer {
             }
             cb::PLAYER_COMBAT_KILL => {
                 // VarInt player entity id, text component death message.
-                let mut r = Reader::new(p);
+                let mut r = Reader::with_version(p, v);
                 r.varint()?;
                 let player = r.varint()?;
-                let msg = Text::read(&mut r)?.plain();
+                let msg = Text::read(&mut r)?.plain_in(v.lang());
                 if lock(&self.state).own_entity.is_none_or(|e| e == player) {
                     self.push(Event::Died {
                         message: (!msg.is_empty()).then_some(msg),
@@ -687,9 +695,9 @@ impl Observer {
                 }
             }
             cb::DISCONNECT => {
-                let d = play::Disconnect::decode(p)?;
+                let d = play::Disconnect::decode_for(v, p)?;
                 self.push(Event::Disconnected {
-                    reason: d.0.0.plain(),
+                    reason: d.0.0.plain_in(v.lang()),
                 });
             }
             _ => {}
@@ -699,12 +707,13 @@ impl Observer {
 
     fn render_chat(
         &self,
+        v: &Version,
         chat_type: &ChatTypeRef,
         sender: &str,
         target: Option<&Text>,
         content: &str,
     ) -> String {
-        let target = target.map(Text::plain);
+        let target = target.map(|t| t.plain_in(v.lang()));
         match chat_type {
             ChatTypeRef::Registry(i) => {
                 let name = lock(&self.state).chat_types.get(*i as usize).cloned();
@@ -713,7 +722,8 @@ impl Observer {
                     Some("minecraft:chat") | None => content.to_string(),
                     Some(n) => match text::vanilla_chat_decoration(n) {
                         Some((key, params)) => {
-                            text::format_chat(key, params, sender, target.as_deref(), content)
+                            v.lang()
+                                .format_chat(key, params, sender, target.as_deref(), content)
                         }
                         None => content.to_string(),
                     },
@@ -728,7 +738,7 @@ impl Observer {
                     .iter()
                     .filter_map(|p| text::ChatParam::from_id(*p))
                     .collect();
-                text::format_chat(
+                v.lang().format_chat(
                     &chat.translation_key,
                     &params,
                     sender,
@@ -765,12 +775,12 @@ impl Observer {
         }
     }
 
-    fn container_content(&self, p: &[u8]) -> crate::codec::Result<()> {
-        let (window, slots) = match play::ContainerSetContent::decode(p) {
+    fn container_content(&self, v: &'static Version, p: &[u8]) -> crate::codec::Result<()> {
+        let (window, slots) = match play::ContainerSetContent::decode_for(v, p) {
             Ok(c) => (c.window_id, c.slots),
             Err(e) => {
                 // Unknown item component: keep the slots that decoded.
-                let (window, _, prefix) = play::ContainerSetContent::decode_prefix(p)?;
+                let (window, _, prefix) = play::ContainerSetContent::decode_prefix_for(v, p)?;
                 log::debug!(
                     "inventory partially decoded ({} slots): {e}",
                     prefix.slots.len()
@@ -785,14 +795,14 @@ impl Observer {
         let items: Vec<ItemStack> = slots
             .iter()
             .enumerate()
-            .filter_map(|(i, s)| s.as_ref().map(|s| item(i as u32, s)))
+            .filter_map(|(i, s)| s.as_ref().map(|s| item(v, i as u32, s)))
             .collect();
         self.snapshot.update(|s| s.inventory = items);
         self.push(Event::InventoryChanged);
         Ok(())
     }
 
-    fn set_slot(&self, slot: i32, stack: Option<&crate::packets::slot::ItemStack>) {
+    fn set_slot(&self, v: &Version, slot: i32, stack: Option<&crate::packets::slot::ItemStack>) {
         if slot < 0 {
             return;
         }
@@ -800,44 +810,44 @@ impl Observer {
         self.snapshot.update(|s| {
             s.inventory.retain(|i| i.slot != slot);
             if let Some(st) = stack {
-                s.inventory.push(item(slot, st));
+                s.inventory.push(item(v, slot, st));
                 s.inventory.sort_by_key(|i| i.slot);
             }
         });
         self.push(Event::InventoryChanged);
     }
 
-    fn play_serverbound(&self, id: i32, p: &[u8]) -> crate::codec::Result<()> {
+    fn play_serverbound(&self, v: &'static Version, id: i32, p: &[u8]) -> crate::codec::Result<()> {
         use ids::play::serverbound as sb;
         let (pos, rot) = match id {
             sb::MOVE_PLAYER_POS => {
-                let m = play::MovePlayerPos::decode(p)?;
+                let m = play::MovePlayerPos::decode_for(v, p)?;
                 (Some(m.position), None)
             }
             sb::MOVE_PLAYER_POS_ROT => {
-                let m = play::MovePlayerPosRot::decode(p)?;
+                let m = play::MovePlayerPosRot::decode_for(v, p)?;
                 (Some(m.position), Some((m.yaw, m.pitch)))
             }
             sb::MOVE_PLAYER_ROT => {
-                let m = play::MovePlayerRot::decode(p)?;
+                let m = play::MovePlayerRot::decode_for(v, p)?;
                 (None, Some((m.yaw, m.pitch)))
             }
             sb::SET_CARRIED_ITEM => {
-                let c = play::SetCarriedItem::decode(p)?;
+                let c = play::SetCarriedItem::decode_for(v, p)?;
                 if c.slot >= 0 {
                     self.held_slot(c.slot as u32);
                 }
                 return Ok(());
             }
             sb::CHAT_COMMAND => {
-                let c = play::ChatCommand::decode(p)?;
+                let c = play::ChatCommand::decode_for(v, p)?;
                 let mut st = lock(&self.state);
                 st.learned.unsigned_commands += 1;
                 st.learned.last_client_command = Some(c.command);
                 return Ok(());
             }
             sb::CHAT_COMMAND_SIGNED => {
-                let c = play::ChatCommandSigned::decode(p)?;
+                let c = play::ChatCommandSigned::decode_for(v, p)?;
                 let mut st = lock(&self.state);
                 st.learned.signed_commands += 1;
                 st.learned.last_client_command = Some(c.command);
@@ -906,11 +916,11 @@ pub fn text_key(v: &nbt::Value) -> Option<String> {
         .map(String::from)
 }
 
-fn item(slot: u32, s: &crate::packets::slot::ItemStack) -> ItemStack {
+fn item(v: &Version, slot: u32, s: &crate::packets::slot::ItemStack) -> ItemStack {
     ItemStack {
         slot,
         item: s
-            .item_name()
+            .item_name(v)
             .map(String::from)
             .unwrap_or_else(|| format!("item#{}", s.item_id)),
         count: s.count.max(0) as u32,
@@ -956,7 +966,8 @@ mod tests {
                 Observer::watches(Dir::Clientbound, Phase::Play, id),
                 "{id:#x}"
             );
-            self.obs.observe(Dir::Clientbound, Phase::Play, &p);
+            self.obs
+                .observe(crate::version::oldest(), Dir::Clientbound, Phase::Play, &p);
         }
         fn sb(&self, p: Vec<u8>) {
             let (id, _) = split_id(&p).unwrap();
@@ -964,10 +975,16 @@ mod tests {
                 Observer::watches(Dir::Serverbound, Phase::Play, id),
                 "{id:#x}"
             );
-            self.obs.observe(Dir::Serverbound, Phase::Play, &p);
+            self.obs
+                .observe(crate::version::oldest(), Dir::Serverbound, Phase::Play, &p);
         }
         fn config(&self, p: Vec<u8>) {
-            self.obs.observe(Dir::Clientbound, Phase::Configuration, &p);
+            self.obs.observe(
+                crate::version::oldest(),
+                Dir::Clientbound,
+                Phase::Configuration,
+                &p,
+            );
         }
         /// Events since the last call.
         fn new_events(&mut self) -> Vec<Event> {
@@ -1417,7 +1434,7 @@ mod tests {
             AddEntity {
                 entity_id: id,
                 uuid,
-                entity_type: registry::entity_types().id(kind).unwrap() as i32,
+                entity_type: crate::version::oldest().entity_types().id(kind).unwrap() as i32,
                 position: pos,
                 velocity: LpVec3::zero(),
                 pitch: 0,
@@ -1546,8 +1563,12 @@ mod tests {
     #[test]
     fn inventory_and_held_slot() {
         let mut t = logged_in();
-        let item =
-            |name: &str, n| Some(WireItem::new(registry::items().id(name).unwrap() as i32, n));
+        let item = |name: &str, n| {
+            Some(WireItem::new(
+                crate::version::oldest().items().id(name).unwrap() as i32,
+                n,
+            ))
+        };
         let mut slots = vec![None; 46];
         slots[36] = item("minecraft:diamond_sword", 1);
         slots[9] = item("minecraft:stone", 64);
@@ -1637,7 +1658,8 @@ mod tests {
     }
 
     fn chunk_data(bottom: &str) -> Vec<u8> {
-        let stone = registry::blocks()
+        let stone = crate::version::oldest()
+            .blocks()
             .state_id_with_defaults(&BlockState::new(bottom))
             .unwrap();
         let mut w = Writer::new();
@@ -1685,7 +1707,8 @@ mod tests {
         assert_eq!(t.world.block_at(&ow, p).unwrap().name, "minecraft:stone");
         assert!(t.world.block_at(&ow, p.offset(0, 16, 0)).unwrap().is_air());
 
-        let dirt = registry::blocks()
+        let dirt = crate::version::oldest()
+            .blocks()
             .state_id_with_defaults(&BlockState::new("dirt"))
             .unwrap() as i32;
         t.cb(BlockUpdate {

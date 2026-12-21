@@ -22,6 +22,7 @@ pub struct Hello {
 
 impl Packet for Hello {
     const ID: i32 = sb::HELLO;
+    const SPACE: super::Space = sb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Hello {
             name: r.string(16)?,
@@ -42,6 +43,7 @@ pub struct Key {
 
 impl Packet for Key {
     const ID: i32 = sb::KEY;
+    const SPACE: super::Space = sb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Key {
             shared_secret: r.byte_array(1024)?.to_vec(),
@@ -64,6 +66,7 @@ pub struct CustomQueryAnswer {
 
 impl Packet for CustomQueryAnswer {
     const ID: i32 = sb::CUSTOM_QUERY_ANSWER;
+    const SPACE: super::Space = sb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(CustomQueryAnswer {
             message_id: r.varint()?,
@@ -108,6 +111,7 @@ impl LoginDisconnect {
 
 impl Packet for LoginDisconnect {
     const ID: i32 = cb::LOGIN_DISCONNECT;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(LoginDisconnect {
             reason_json: r.string(262144)?,
@@ -132,6 +136,7 @@ pub struct EncryptionRequest {
 
 impl Packet for EncryptionRequest {
     const ID: i32 = cb::HELLO;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(EncryptionRequest {
             server_id: r.string(20)?,
@@ -158,6 +163,7 @@ pub struct LoginFinished {
 
 impl Packet for LoginFinished {
     const ID: i32 = cb::LOGIN_FINISHED;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(LoginFinished {
             profile: GameProfile::read(r)?,
@@ -178,6 +184,7 @@ pub struct LoginCompression {
 
 impl Packet for LoginCompression {
     const ID: i32 = cb::LOGIN_COMPRESSION;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(LoginCompression {
             threshold: r.varint()?,
@@ -198,6 +205,7 @@ pub struct CustomQuery {
 
 impl Packet for CustomQuery {
     const ID: i32 = cb::CUSTOM_QUERY;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(CustomQuery {
             message_id: r.varint()?,

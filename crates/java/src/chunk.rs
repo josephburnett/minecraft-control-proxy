@@ -16,7 +16,7 @@
 use crate::codec::{Error, Reader, Result, Writer};
 use crate::packets::config::DimensionType;
 use crate::packets::play::{BlockUpdate, LevelChunkWithLight, SectionBlocksUpdate};
-use crate::registry;
+use crate::registry::BlockRegistry;
 use mccore::world::Section;
 use mccore::{BlockPos, BlockState, Dimension, World};
 
@@ -222,9 +222,8 @@ pub fn decode_raw_sections(data: &[u8], dimension: &DimensionType) -> Result<Vec
     Ok(out)
 }
 
-/// Map a container's global ids to block states.
-pub fn to_section(states: &PalettedIds) -> Section {
-    let reg = registry::blocks();
+/// Map a container's global ids to block states of `reg`.
+pub fn to_section(reg: &BlockRegistry, states: &PalettedIds) -> Section {
     let mut palette: Vec<BlockState> = Vec::with_capacity(states.palette.len());
     let mut remap: Vec<u16> = Vec::with_capacity(states.palette.len());
     for id in &states.palette {
@@ -245,21 +244,26 @@ pub fn to_section(states: &PalettedIds) -> Section {
 }
 
 /// Decode a chunk's sections into `(section_y, Section)` pairs.
-pub fn decode_sections(data: &[u8], dimension: &DimensionType) -> Result<Vec<(i32, Section)>> {
+pub fn decode_sections(
+    reg: &BlockRegistry,
+    data: &[u8],
+    dimension: &DimensionType,
+) -> Result<Vec<(i32, Section)>> {
     Ok(decode_raw_sections(data, dimension)?
         .into_iter()
-        .map(|s| (s.section_y, to_section(&s.states)))
+        .map(|s| (s.section_y, to_section(reg, &s.states)))
         .collect())
 }
 
 /// Store a chunk packet in the world. Returns the number of sections stored.
 pub fn apply_chunk(
     world: &World,
+    reg: &BlockRegistry,
     dimension: &Dimension,
     dimension_type: &DimensionType,
     chunk: &LevelChunkWithLight,
 ) -> Result<usize> {
-    let sections = decode_sections(&chunk.data, dimension_type)?;
+    let sections = decode_sections(reg, &chunk.data, dimension_type)?;
     let n = sections.len();
     for (sy, section) in sections {
         world.set_section(dimension, chunk.chunk_x, chunk.chunk_z, sy, section);
@@ -268,16 +272,15 @@ pub fn apply_chunk(
 }
 
 /// A block update as (position, state).
-pub fn block_update(p: &BlockUpdate) -> (BlockPos, BlockState) {
-    (
-        p.pos,
-        registry::blocks().state_or_unknown(p.state_id as u32),
-    )
+pub fn block_update(reg: &BlockRegistry, p: &BlockUpdate) -> (BlockPos, BlockState) {
+    (p.pos, reg.state_or_unknown(p.state_id as u32))
 }
 
 /// A section update as (position, state) pairs.
-pub fn section_updates(p: &SectionBlocksUpdate) -> Vec<(BlockPos, BlockState)> {
-    let reg = registry::blocks();
+pub fn section_updates(
+    reg: &BlockRegistry,
+    p: &SectionBlocksUpdate,
+) -> Vec<(BlockPos, BlockState)> {
     p.blocks()
         .map(|(pos, id)| (pos, reg.state_or_unknown(id as u32)))
         .collect()
@@ -288,12 +291,16 @@ mod tests {
     use super::*;
     use crate::packets::Packet;
 
+    fn reg() -> &'static BlockRegistry {
+        crate::version::oldest().blocks()
+    }
+
     fn overworld() -> DimensionType {
         DimensionType::vanilla("minecraft:overworld").unwrap()
     }
 
     fn id(s: &str) -> u32 {
-        registry::blocks()
+        reg()
             .state_id_with_defaults(&BlockState::parse(s).unwrap())
             .unwrap()
     }
@@ -319,7 +326,7 @@ mod tests {
         let stone = id("stone");
         let dirt = id("dirt");
         let stairs = id("oak_stairs[facing=east,half=top]");
-        let last = registry::blocks().state_count() - 1;
+        let last = reg().state_count() - 1;
 
         // Section 0: single-valued stone. Section 1: indirect (4 bits) checkerboard of air,
         // dirt and stairs. Section 2: direct 16-bit with many distinct states. Rest: air.
@@ -361,7 +368,7 @@ mod tests {
         assert_eq!(raw[1].states, indirect);
         assert_eq!(raw[2].states, direct);
 
-        let sections = decode_sections(&data, &overworld()).unwrap();
+        let sections = decode_sections(reg(), &data, &overworld()).unwrap();
         let (sy, s0) = &sections[0];
         assert_eq!(*sy, -4);
         assert_eq!(s0.get(5, 5, 5), Some(&BlockState::new("stone")));
@@ -373,8 +380,8 @@ mod tests {
         assert_eq!(st.properties["facing"], "east");
         assert_eq!(st.properties["half"], "top");
         let s2 = &sections[2].1;
-        assert_eq!(s2.get(15, 15, 15), registry::blocks().state(last).as_ref());
-        assert_eq!(s2.get(1, 0, 0), registry::blocks().state(1).as_ref());
+        assert_eq!(s2.get(15, 15, 15), reg().state(last).as_ref());
+        assert_eq!(s2.get(1, 0, 0), reg().state(1).as_ref());
 
         // Into the world through a chunk packet.
         let world = World::new();
@@ -388,7 +395,7 @@ mod tests {
         };
         let pkt = LevelChunkWithLight::decode(&pkt.encode()).unwrap();
         assert_eq!(
-            apply_chunk(&world, &Dimension::Overworld, &overworld(), &pkt).unwrap(),
+            apply_chunk(&world, reg(), &Dimension::Overworld, &overworld(), &pkt).unwrap(),
             24
         );
         assert_eq!(
@@ -455,7 +462,7 @@ mod tests {
             pos: BlockPos::new(1, 2, 3),
             state_id: id("oak_log[axis=z]") as i32,
         };
-        let (pos, state) = block_update(&p);
+        let (pos, state) = block_update(reg(), &p);
         assert_eq!(pos, BlockPos::new(1, 2, 3));
         assert_eq!(state.to_string(), "minecraft:oak_log[axis=z]");
         let p = SectionBlocksUpdate {
@@ -470,13 +477,13 @@ mod tests {
             }],
         };
         assert_eq!(
-            section_updates(&p),
+            section_updates(reg(), &p),
             vec![(BlockPos::new(1, 66, 3), BlockState::new("stone"))]
         );
         let unknown = BlockUpdate {
             pos: BlockPos::new(0, 0, 0),
             state_id: 9_999_999,
         };
-        assert_eq!(block_update(&unknown).1.name, "minecraft:unknown");
+        assert_eq!(block_update(reg(), &unknown).1.name, "minecraft:unknown");
     }
 }

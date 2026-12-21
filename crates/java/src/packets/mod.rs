@@ -1,8 +1,12 @@
-//! Typed packets for protocol 777 (26.3).
+//! Typed packets.
 //!
 //! A packet buffer is `VarInt id | fields` (what [`crate::frame`] yields). Every struct here
 //! implements [`Packet`]: `decode` is total (returns an error on malformed input, never
 //! panics) and `encode` produces the exact wire form, so decoded packets round-trip.
+//!
+//! Packets are named by internal ids ([`ids`]); [`Packet::decode_for`] and
+//! [`Packet::encode_for`] translate to and from a [`Version`]'s wire ids. The layouts are those
+//! of every bundled version unless a type says otherwise.
 //!
 //! The relay never depends on these decoders: it forwards the original bytes and decodes a copy
 //! of watched packets. Packets not listed here are relayed raw; [`ids`] names every id.
@@ -21,11 +25,15 @@ pub use crate::packet_ids as ids;
 
 use crate::codec::{Error, Reader, Result, Writer};
 use crate::nbt;
+use crate::version::Version;
 use uuid::Uuid;
 
-/// A packet with a fixed id in its connection state.
+/// A packet with a fixed internal id in its connection state and direction.
 pub trait Packet: Sized {
+    /// Internal id ([`ids`]).
     const ID: i32;
+    /// Connection state and direction.
+    const SPACE: Space;
 
     /// Decode the fields (after the id).
     fn decode_body(r: &mut Reader<'_>) -> Result<Self>;
@@ -62,12 +70,41 @@ pub trait Packet: Sized {
         Ok(p)
     }
 
-    /// Encode as a whole packet buffer (`VarInt id | fields`).
+    /// Encode as a whole packet buffer (`VarInt id | fields`) with the internal id, which is
+    /// the wire id of [`crate::version::oldest`]. Sessions use [`Packet::encode_for`].
     fn encode(&self) -> Vec<u8> {
         let mut w = Writer::with_capacity(32);
         w.varint(Self::ID);
         self.encode_body(&mut w);
         w.into_inner()
+    }
+
+    /// Decode a packet buffer carrying `v`'s wire id (trailing bytes tolerated). Version-specific
+    /// registries (data component types) come from `v`.
+    fn decode_for(v: &'static Version, packet: &[u8]) -> Result<Self> {
+        let mut r = Reader::with_version(packet, v);
+        let wire = r.varint()?;
+        if v.internal_id(Self::SPACE, wire) != Self::ID {
+            return Err(Error::UnexpectedId {
+                expected: v.wire_id(Self::SPACE, Self::ID).unwrap_or(-1),
+                got: wire,
+            });
+        }
+        Self::decode_body(&mut r)
+    }
+
+    /// Encode with `v`'s wire id. Fails when `v` has no such packet.
+    fn encode_for(&self, v: &Version) -> Result<Vec<u8>> {
+        let Some(wire) = v.wire_id(Self::SPACE, Self::ID) else {
+            return Err(Error::NotInVersion {
+                packet: internal_name(Self::SPACE, Self::ID).unwrap_or("?"),
+                version: v.name(),
+            });
+        };
+        let mut w = Writer::with_capacity(32);
+        w.varint(wire);
+        self.encode_body(&mut w);
+        Ok(w.into_inner())
     }
 }
 
@@ -83,7 +120,7 @@ pub fn split_id(packet: &[u8]) -> Result<(i32, &[u8])> {
     Ok((id, r.rest()))
 }
 
-/// Connection state, for naming packets.
+/// Connection state (of one direction of a connection).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum State {
     Handshake,
@@ -97,15 +134,37 @@ pub enum State {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Direction {
     /// Client to server.
-    Serverbound,
+    Serverbound = 0,
     /// Server to client.
-    Clientbound,
+    Clientbound = 1,
 }
 
-/// Resource name of a packet id (`minecraft:system_chat`), for logging.
-pub fn packet_name(state: State, dir: Direction, id: i32) -> Option<&'static str> {
+/// A connection state and direction: the scope of a packet id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Space {
+    pub state: State,
+    pub direction: Direction,
+}
+
+impl Space {
+    /// Number of distinct spaces.
+    pub const COUNT: usize = 10;
+
+    pub const fn new(state: State, direction: Direction) -> Space {
+        Space { state, direction }
+    }
+
+    /// Dense index (`0..COUNT`).
+    #[inline]
+    pub const fn index(self) -> usize {
+        self.state as usize * 2 + self.direction as usize
+    }
+}
+
+/// Internal names of a state and direction, by internal id.
+pub fn internal_names(space: Space) -> &'static [&'static str] {
     use Direction::*;
-    let names: &[&str] = match (state, dir) {
+    match (space.state, space.direction) {
         (State::Handshake, Serverbound) => ids::handshake::serverbound::NAMES,
         (State::Handshake, Clientbound) => &[],
         (State::Status, Serverbound) => ids::status::serverbound::NAMES,
@@ -116,8 +175,19 @@ pub fn packet_name(state: State, dir: Direction, id: i32) -> Option<&'static str
         (State::Configuration, Clientbound) => ids::configuration::clientbound::NAMES,
         (State::Play, Serverbound) => ids::play::serverbound::NAMES,
         (State::Play, Clientbound) => ids::play::clientbound::NAMES,
-    };
-    usize::try_from(id).ok().and_then(|i| names.get(i).copied())
+    }
+}
+
+/// Resource name of an internal packet id (`minecraft:system_chat`), for logging.
+pub fn internal_name(space: Space, id: i32) -> Option<&'static str> {
+    usize::try_from(id)
+        .ok()
+        .and_then(|i| internal_names(space).get(i).copied())
+}
+
+/// Resource name of a packet id (`minecraft:system_chat`) in the internal numbering.
+pub fn packet_name(state: State, dir: Direction, id: i32) -> Option<&'static str> {
+    internal_name(Space::new(state, dir), id)
 }
 
 /// A text component as carried in configuration/play packets (network NBT).
@@ -130,9 +200,14 @@ impl Text {
         Text(nbt::Value::String(s.into()))
     }
 
-    /// Flattened plain text.
+    /// Flattened plain text ([`crate::version::latest`]'s translations).
     pub fn plain(&self) -> String {
         crate::text::plain_from_nbt(&self.0)
+    }
+
+    /// Flattened plain text with a version's translations.
+    pub fn plain_in(&self, lang: &crate::text::Lang) -> String {
+        lang.plain_from_nbt(&self.0)
     }
 
     pub fn read(r: &mut Reader<'_>) -> Result<Text> {
@@ -203,13 +278,14 @@ impl GameProfile {
 
 /// Define a packet with no fields.
 macro_rules! marker_packet {
-    ($(#[$m:meta])* $name:ident = $id:expr) => {
+    ($(#[$m:meta])* $name:ident = $ids:ident :: $id:ident) => {
         $(#[$m])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
         pub struct $name;
 
         impl $crate::packets::Packet for $name {
-            const ID: i32 = $id;
+            const ID: i32 = $ids::$id;
+            const SPACE: $crate::packets::Space = $ids::SPACE;
             fn decode_body(_r: &mut $crate::codec::Reader<'_>) -> $crate::codec::Result<Self> {
                 Ok($name)
             }
@@ -220,13 +296,14 @@ macro_rules! marker_packet {
 
 /// Define a packet whose fields are a shared type with `read`/`write` methods.
 macro_rules! wrapper_packet {
-    ($(#[$m:meta])* $name:ident($inner:ty) = $id:expr) => {
+    ($(#[$m:meta])* $name:ident($inner:ty) = $ids:ident :: $id:ident) => {
         $(#[$m])*
         #[derive(Debug, Clone, PartialEq)]
         pub struct $name(pub $inner);
 
         impl $crate::packets::Packet for $name {
-            const ID: i32 = $id;
+            const ID: i32 = $ids::$id;
+            const SPACE: $crate::packets::Space = $ids::SPACE;
             fn decode_body(r: &mut $crate::codec::Reader<'_>) -> $crate::codec::Result<Self> {
                 <$inner>::read(r).map($name)
             }

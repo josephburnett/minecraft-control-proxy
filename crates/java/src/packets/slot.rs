@@ -12,23 +12,9 @@
 
 use crate::codec::{Error, Reader, Result, Writer};
 use crate::nbt;
-use std::sync::OnceLock;
+use crate::version::Version;
 
-const COMPONENTS: &str = include_str!("../../data/data_components.txt");
 const MAX_DEPTH: usize = 16;
-
-/// `minecraft:data_component_type` registry names by id.
-pub fn component_names() -> &'static [&'static str] {
-    static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
-    NAMES.get_or_init(|| COMPONENTS.lines().filter(|l| !l.is_empty()).collect())
-}
-
-/// Name of a data component type id.
-pub fn component_name(id: i32) -> Option<&'static str> {
-    usize::try_from(id)
-        .ok()
-        .and_then(|i| component_names().get(i).copied())
-}
 
 /// Data component patch: added components (type id and raw encoded data) and removed types.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -42,25 +28,26 @@ impl Components {
         self.added.is_empty() && self.removed.is_empty()
     }
 
-    /// Raw data of an added component by name (`minecraft:damage`).
-    pub fn get(&self, name: &str) -> Option<&[u8]> {
+    /// Raw data of an added component by name (`minecraft:damage`); ids are `v`'s.
+    pub fn get(&self, v: &Version, name: &str) -> Option<&[u8]> {
+        let id = v.data_components().id(name)? as i32;
         self.added
             .iter()
-            .find(|(id, _)| component_name(*id) == Some(name))
+            .find(|(i, _)| *i == id)
             .map(|(_, d)| d.as_slice())
     }
 
     /// `minecraft:damage`, if set.
-    pub fn damage(&self) -> Option<i32> {
-        Reader::new(self.get("minecraft:damage")?).varint().ok()
+    pub fn damage(&self, v: &Version) -> Option<i32> {
+        Reader::new(self.get(v, "minecraft:damage")?).varint().ok()
     }
 
     /// `minecraft:custom_name` as plain text, if set.
-    pub fn custom_name(&self) -> Option<String> {
-        let mut r = Reader::new(self.get("minecraft:custom_name")?);
+    pub fn custom_name(&self, v: &Version) -> Option<String> {
+        let mut r = Reader::new(self.get(v, "minecraft:custom_name")?);
         nbt::read_network(&mut r)
             .ok()
-            .map(|v| crate::text::plain_from_nbt(&v))
+            .map(|n| v.lang().plain_from_nbt(&n))
     }
 
     pub fn read(r: &mut Reader<'_>, depth: usize) -> Result<Components> {
@@ -106,9 +93,9 @@ impl ItemStack {
         }
     }
 
-    /// Item name from the 26.3 registry.
-    pub fn item_name(&self) -> Option<&'static str> {
-        crate::registry::items().name(self.item_id)
+    /// Item name in `v`'s registry.
+    pub fn item_name<'v>(&self, v: &'v Version) -> Option<&'v str> {
+        v.items().name(self.item_id)
     }
 
     /// Read a Slot (`None` for an empty slot).
@@ -282,7 +269,7 @@ fn skip_template(r: &mut Reader<'_>, depth: usize) -> Result<()> {
 }
 
 fn skip_component(r: &mut Reader<'_>, id: i32, depth: usize) -> Result<()> {
-    let Some(name) = component_name(id) else {
+    let Some(name) = r.version().data_components().name(id) else {
         return Err(Error::UnsupportedComponent(id));
     };
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
@@ -466,8 +453,12 @@ fn skip_component(r: &mut Reader<'_>, id: i32, depth: usize) -> Result<()> {
 mod tests {
     use super::*;
 
+    fn v() -> &'static Version {
+        crate::version::oldest()
+    }
+
     fn component_id(name: &str) -> i32 {
-        component_names().iter().position(|n| *n == name).unwrap() as i32
+        v().data_components().id(name).unwrap() as i32
     }
 
     fn encoded(slot: &Option<ItemStack>) -> Vec<u8> {
@@ -485,7 +476,10 @@ mod tests {
         let mut r = Reader::new(&bytes);
         assert_eq!(ItemStack::read_slot(&mut r).unwrap(), stone);
         r.finish().unwrap();
-        assert_eq!(ItemStack::new(1, 64).item_name(), Some("minecraft:stone"));
+        assert_eq!(
+            ItemStack::new(1, 64).item_name(v()),
+            Some("minecraft:stone")
+        );
     }
 
     #[test]
@@ -556,8 +550,8 @@ mod tests {
         let back = ItemStack::read_slot(&mut r).unwrap().unwrap();
         r.finish().unwrap();
         assert_eq!(back, stack);
-        assert_eq!(back.components.damage(), Some(12));
-        assert_eq!(back.components.custom_name().as_deref(), Some("Blade"));
+        assert_eq!(back.components.damage(v()), Some(12));
+        assert_eq!(back.components.custom_name(v()).as_deref(), Some("Blade"));
         // Truncations fail without panicking.
         for cut in 0..bytes.len() {
             assert!(ItemStack::read_slot(&mut Reader::new(&bytes[..cut])).is_err());
@@ -594,8 +588,48 @@ mod tests {
 
     #[test]
     fn registry_names() {
-        assert_eq!(component_name(0), Some("minecraft:custom_data"));
-        assert_eq!(component_name(3), Some("minecraft:damage"));
-        assert_eq!(component_names().len(), 122);
+        let c = v().data_components();
+        assert_eq!(c.name(0), Some("minecraft:custom_data"));
+        assert_eq!(c.name(3), Some("minecraft:damage"));
+        assert_eq!(c.len(), 122);
+    }
+
+    #[test]
+    fn components_resolve_in_the_readers_version() {
+        // 26.4.1 inserted `minecraft:dispense_behavior` at 45, so later ids moved by one and its
+        // last id is past the end of 26.3's registry.
+        let new = crate::version::by_protocol(779).unwrap();
+        let old = crate::version::oldest();
+        let name = "minecraft:map_id";
+        let id = new.data_components().id(name).unwrap() as i32;
+        assert_eq!(old.data_components().id(name).unwrap() as i32 + 1, id);
+        let mut w = Writer::new();
+        w.varint(1)
+            .varint(1)
+            .varint(1)
+            .varint(0)
+            .varint(id)
+            .varint(250);
+        let mut r = Reader::with_version(&w.buf, new);
+        let s = ItemStack::read_slot(&mut r).unwrap().unwrap();
+        assert_eq!(s.components.get(new, name), Some(&[250, 1][..]));
+        let id = new.data_components().id("minecraft:damage").unwrap() as i32;
+        let mut w = Writer::new();
+        w.varint(1)
+            .varint(1)
+            .varint(1)
+            .varint(0)
+            .varint(id)
+            .varint(7);
+        let mut r = Reader::with_version(&w.buf, new);
+        let s = ItemStack::read_slot(&mut r).unwrap().unwrap();
+        assert_eq!(s.components.damage(new), Some(7));
+        let last = new.data_components().len() as i32 - 1;
+        let mut w = Writer::new();
+        w.varint(1).varint(1).varint(1).varint(0).varint(last);
+        assert_eq!(
+            ItemStack::read_slot(&mut Reader::new(&w.buf)),
+            Err(Error::UnsupportedComponent(last))
+        );
     }
 }

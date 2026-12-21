@@ -8,9 +8,10 @@
 //!   [`frame::Outbound`] per leg and direction).
 //! - [`crypto`]: login key exchange and the session-server hash.
 //! - [`kex`]: the X25519 login key exchange of protocol 779 (26.4), both roles.
-//! - [`packets`]: ids for protocol 777 and typed packets ([`packets::Packet`]).
+//! - [`packets`]: typed packets ([`packets::Packet`]) named by internal ids ([`packet_ids`]).
+//! - [`version`]: the bundled versions ([`supported`]) and their per-version data: packet id
+//!   tables, registries ([`registry`]) and translations ([`text::Lang`]), from `data/<version>/`.
 //! - [`chunk`]: chunk sections and block updates into [`mccore::World`].
-//! - [`registry`]: block states, items and entity types for 26.3 (from `data/`).
 //!
 //! Session layer:
 //! - [`session`]: per-leg state and the lockstep login of both legs.
@@ -35,7 +36,9 @@ pub mod registry;
 pub mod relay;
 pub mod resolve;
 pub mod session;
+pub mod supported;
 pub mod text;
+pub mod version;
 
 pub use proxy::Proxy;
 
@@ -46,13 +49,8 @@ mod testbot;
 
 pub use packets::status::{ServerStatus, StatusPlayer, StatusPlayers, StatusVersion};
 
-/// Protocol version of the supported release.
-pub const PROTOCOL_VERSION: i32 = 777;
-/// The supported release.
-pub const GAME_VERSION: &str = "26.3";
-
-/// Server list ping over an open connection: handshake (intent status), status request,
-/// ping/pong. Returns the status and the round-trip time of the ping.
+/// Server list ping over an open connection: handshake (intent status, the newest bundled
+/// protocol), status request, ping/pong. Returns the status and the round-trip time of the ping.
 pub async fn query_status<S>(
     stream: &mut S,
     host: &str,
@@ -70,7 +68,7 @@ where
     let mut out = frame::Outbound::new();
     let mut inb = frame::Inbound::new();
     let hello = Intention {
-        protocol_version: PROTOCOL_VERSION,
+        protocol_version: version::latest().protocol(),
         address: host.to_owned(),
         port,
         intent: Intent::Status,
@@ -136,7 +134,7 @@ mod tests {
             let mut out = frame::Outbound::new();
             let hs = inb.read_packet(&mut server).await.unwrap().unwrap();
             let hs = Intention::decode_exact(&hs).unwrap();
-            assert_eq!(hs.protocol_version, PROTOCOL_VERSION);
+            assert_eq!(hs.protocol_version, version::latest().protocol());
             assert_eq!(hs.address, "example.net");
             let req = inb.read_packet(&mut server).await.unwrap().unwrap();
             assert_eq!(req, vec![0x00]);
@@ -159,7 +157,7 @@ mod tests {
         let (status, _rtt) = query_status(&mut client, "example.net", 25565)
             .await
             .unwrap();
-        assert_eq!(status.version.name, GAME_VERSION);
+        assert_eq!(status.version.name, "26.3");
         assert_eq!(status.description_plain(), "hi");
         srv.await.unwrap();
     }

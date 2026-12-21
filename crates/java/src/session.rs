@@ -27,7 +27,8 @@ use crate::packets::ids;
 use crate::packets::login::{
     EncryptionRequest, Hello, Key, LoginCompression, LoginDisconnect, LoginFinished,
 };
-use crate::packets::{GameProfile, Packet, split_id};
+use crate::packets::{Direction, GameProfile, Packet, Space, split_id};
+use crate::version::{self, Version};
 use mccore::{BoxFuture, Error};
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,14 +41,7 @@ use uuid::Uuid;
 pub const STEP_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Connection state of one direction of a leg.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Phase {
-    Handshake,
-    Status,
-    Login,
-    Configuration,
-    Play,
-}
+pub use crate::packets::State as Phase;
 
 /// One TCP connection (client leg or upstream leg): split halves plus framing state.
 pub struct Leg<R, W> {
@@ -58,6 +52,8 @@ pub struct Leg<R, W> {
     pub phase: Phase,
     /// Who is on the other end, for error messages (`client 127.0.0.1:5555`).
     pub peer: String,
+    /// The protocol this connection speaks: [`version::oldest`] until the handshake selects one.
+    pub version: &'static Version,
 }
 
 /// A leg over a real TCP stream.
@@ -85,7 +81,24 @@ where
             outbound: Outbound::new(),
             phase: Phase::Handshake,
             peer: peer.into(),
+            version: version::oldest(),
         }
+    }
+
+    /// Encode a typed packet with this leg's wire ids and send it.
+    pub async fn send_packet<P: Packet>(&mut self, packet: &P) -> Result<(), Error> {
+        let bytes = packet
+            .encode_for(self.version)
+            .map_err(|e| Error::Protocol(format!("to {}: {e}", self.peer)))?;
+        self.send(&bytes).await
+    }
+
+    /// Internal id ([`ids`]) of a packet received in the current phase, travelling `dir`
+    /// (`-1` when this version has no such packet).
+    pub fn internal_id(&self, dir: Direction, packet: &[u8]) -> Result<i32, Error> {
+        let (wire, _) =
+            split_id(packet).map_err(|e| Error::Protocol(format!("from {}: {e}", self.peer)))?;
+        Ok(self.version.internal_id(Space::new(self.phase, dir), wire))
     }
 
     /// Next packet, waiting at most [`STEP_TIMEOUT`]. EOF is an error naming `what`.
@@ -135,6 +148,27 @@ where
         Intent::Login | Intent::Transfer => Phase::Login,
     };
     Ok(intention)
+}
+
+/// Select the leg's version from the client's handshake. A protocol the proxy does not bundle
+/// gets a login disconnect naming the supported versions (after the client's `Hello`, which it
+/// sends right behind the handshake).
+pub async fn select_version<R, W>(
+    leg: &mut Leg<R, W>,
+    intention: &Intention,
+) -> Result<&'static Version, Error>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    if let Some(v) = version::by_protocol(intention.protocol_version) {
+        leg.version = v;
+        return Ok(v);
+    }
+    let msg = version::unsupported_message(intention.protocol_version);
+    log::warn!("refusing {}: {msg}", leg.peer);
+    let _ = leg.recv("login hello").await;
+    Err(refuse(leg, &msg).await)
 }
 
 /// Session server check for connecting clients: `(username, server_hash)` -> profile.
@@ -201,7 +235,8 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let _ = leg.send(&LoginDisconnect::plain(message).encode()).await;
+    // `login_disconnect` is id 0 with the same layout in every version.
+    let _ = leg.send_packet(&LoginDisconnect::plain(message)).await;
     leg.close().await;
     Error::Protocol(format!("client refused: {message}"))
 }
@@ -218,7 +253,7 @@ where
     W: AsyncWrite + Unpin,
 {
     let p = leg.recv("login hello").await?;
-    let hello = match Hello::decode(&p) {
+    let hello = match Hello::decode_for(leg.version, &p) {
         Ok(h) => h,
         Err(e) => {
             let msg = format!("bad login hello: {e}");
@@ -237,9 +272,9 @@ where
             verify_token: token.to_vec(),
             should_authenticate: true,
         };
-        leg.send(&req.encode()).await?;
+        leg.send_packet(&req).await?;
         let p = leg.recv("encryption response").await?;
-        let resp = match Key::decode(&p) {
+        let resp = match Key::decode_for(leg.version, &p) {
             Ok(k) => k,
             Err(e) => {
                 let msg = format!("bad encryption response: {e}");
@@ -341,17 +376,20 @@ where
         port: target.port,
         intent: Intent::Login,
     };
-    up.send(&intention.encode()).await?;
+    // Both legs speak the client's version.
+    up.version = client.leg.version;
+    let v = up.version;
+    up.send_packet(&intention).await?;
     up.phase = Phase::Login;
-    up.send(&hello.encode()).await?;
+    up.send_packet(&hello).await?;
 
     loop {
         let p = up.recv("login reply").await?;
-        let (id, _) = split_id(&p).map_err(|e| Error::Protocol(format!("upstream: {e}")))?;
+        let id = up.internal_id(Direction::Clientbound, &p)?;
         use ids::login::clientbound as cb;
         match id {
             cb::LOGIN_DISCONNECT => {
-                let reason = LoginDisconnect::decode(&p)
+                let reason = LoginDisconnect::decode_for(v, &p)
                     .map(|d| d.reason())
                     .unwrap_or_else(|_| "(unreadable reason)".into());
                 let _ = client.leg.send(&p).await;
@@ -359,7 +397,7 @@ where
                 return Err(Error::Protocol(format!("upstream refused login: {reason}")));
             }
             cb::HELLO => {
-                let req = EncryptionRequest::decode(&p)
+                let req = EncryptionRequest::decode_for(v, &p)
                     .map_err(|e| Error::Protocol(format!("upstream encryption request: {e}")))?;
                 let secret = crypto::new_shared_secret();
                 let (enc_secret, enc_token) =
@@ -381,19 +419,16 @@ where
                         ),
                     }
                 }
-                up.send(
-                    &Key {
-                        shared_secret: enc_secret,
-                        verify_token: enc_token,
-                    }
-                    .encode(),
-                )
+                up.send_packet(&Key {
+                    shared_secret: enc_secret,
+                    verify_token: enc_token,
+                })
                 .await?;
                 up.inbound.enable_encryption(&secret);
                 up.outbound.enable_encryption(&secret);
             }
             cb::LOGIN_COMPRESSION => {
-                let c = LoginCompression::decode(&p)
+                let c = LoginCompression::decode_for(v, &p)
                     .map_err(|e| Error::Protocol(format!("upstream compression: {e}")))?;
                 let t = crate::frame::threshold_from_wire(c.threshold);
                 up.inbound.set_compression(t);
@@ -406,15 +441,15 @@ where
                 up.send(&answer).await?;
             }
             cb::LOGIN_FINISHED => {
-                let finished = LoginFinished::decode(&p)
+                let finished = LoginFinished::decode_for(v, &p)
                     .map_err(|e| Error::Protocol(format!("upstream login finished: {e}")))?;
                 client.leg.send(&p).await?;
                 let ack = client.leg.recv("login acknowledged").await?;
-                let (ack_id, _) =
-                    split_id(&ack).map_err(|e| Error::Protocol(format!("client: {e}")))?;
+                let ack_id = client.leg.internal_id(Direction::Serverbound, &ack)?;
                 if ack_id != ids::login::serverbound::LOGIN_ACKNOWLEDGED {
+                    let (wire, _) = split_id(&ack).unwrap_or((-1, &[]));
                     return Err(Error::Protocol(format!(
-                        "client sent login packet {ack_id:#x} instead of login_acknowledged"
+                        "client sent login packet {wire:#x} instead of login_acknowledged"
                     )));
                 }
                 up.send(&ack).await?;
@@ -427,8 +462,15 @@ where
                 });
             }
             other => {
+                let (wire, _) = split_id(&p).unwrap_or((-1, &[]));
+                let name = crate::packets::internal_name(
+                    Space::new(up.phase, Direction::Clientbound),
+                    other,
+                )
+                .unwrap_or("unknown");
                 return Err(Error::Protocol(format!(
-                    "unexpected login packet {other:#x} from upstream"
+                    "unexpected login packet {wire:#x} ({name}) from upstream ({})",
+                    v.name()
                 )));
             }
         }

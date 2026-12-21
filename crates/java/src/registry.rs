@@ -1,5 +1,6 @@
-//! Static registries for 26.3 generated from the vanilla server's data generator
-//! (`data/README.md`): block states, items and entity types.
+//! Registries generated from the vanilla server's data generator (`data/README.md`): block
+//! states and dense name registries (items, entity types, data component types). Each
+//! [`crate::version::Version`] owns its own copies.
 //!
 //! Block states: `data/blocks.txt` lists each block with its first state id, default state id
 //! and properties (sorted by name, values in vanilla order). A state id decodes as
@@ -7,11 +8,6 @@
 
 use mccore::BlockState;
 use std::collections::HashMap;
-use std::sync::OnceLock;
-
-const BLOCKS: &str = include_str!("../data/blocks.txt");
-const ITEMS: &str = include_str!("../data/items.txt");
-const ENTITY_TYPES: &str = include_str!("../data/entity_types.txt");
 
 #[derive(Debug)]
 struct BlockDef {
@@ -22,7 +18,7 @@ struct BlockDef {
     props: Vec<(&'static str, Vec<&'static str>)>,
 }
 
-/// The global block-state palette.
+/// The global block-state palette of one version.
 #[derive(Debug)]
 pub struct BlockRegistry {
     blocks: Vec<BlockDef>,
@@ -30,14 +26,8 @@ pub struct BlockRegistry {
     total: u32,
 }
 
-/// The block-state registry, parsed on first use.
-pub fn blocks() -> &'static BlockRegistry {
-    static REG: OnceLock<BlockRegistry> = OnceLock::new();
-    REG.get_or_init(|| BlockRegistry::parse(BLOCKS))
-}
-
 impl BlockRegistry {
-    fn parse(src: &'static str) -> BlockRegistry {
+    pub(crate) fn parse(src: &'static str) -> BlockRegistry {
         let mut blocks = Vec::new();
         for line in src.lines().filter(|l| !l.is_empty()) {
             let mut parts = line.split(' ');
@@ -196,7 +186,7 @@ pub struct NameRegistry {
 }
 
 impl NameRegistry {
-    fn parse(src: &'static str) -> NameRegistry {
+    pub(crate) fn parse(src: &'static str) -> NameRegistry {
         let names: Vec<&str> = src.lines().filter(|l| !l.is_empty()).collect();
         let by_name = names
             .iter()
@@ -225,21 +215,19 @@ impl NameRegistry {
     }
 }
 
-/// `minecraft:item` registry.
-pub fn items() -> &'static NameRegistry {
-    static REG: OnceLock<NameRegistry> = OnceLock::new();
-    REG.get_or_init(|| NameRegistry::parse(ITEMS))
-}
-
-/// `minecraft:entity_type` registry.
-pub fn entity_types() -> &'static NameRegistry {
-    static REG: OnceLock<NameRegistry> = OnceLock::new();
-    REG.get_or_init(|| NameRegistry::parse(ENTITY_TYPES))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn blocks() -> &'static BlockRegistry {
+        crate::version::oldest().blocks()
+    }
+    fn items() -> &'static NameRegistry {
+        crate::version::oldest().items()
+    }
+    fn entity_types() -> &'static NameRegistry {
+        crate::version::oldest().entity_types()
+    }
 
     #[test]
     fn basic_ids() {

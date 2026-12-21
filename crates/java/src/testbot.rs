@@ -1,6 +1,7 @@
 //! Test support: a minimal game client that answers the server the way the vanilla client
 //! does (login, configuration, keep-alives, teleports, chunk batches), so the proxy can be
-//! exercised end to end without a real client.
+//! exercised end to end without a real client. It speaks the version of the protocol it logs
+//! in with.
 
 use crate::crypto;
 use crate::packets::config::{SelectKnownPacksClientbound, SelectKnownPacksServerbound};
@@ -8,8 +9,9 @@ use crate::packets::handshake::{Intent, Intention};
 use crate::packets::login::{EncryptionRequest, Hello, Key, LoginCompression, LoginDisconnect};
 use crate::packets::login::{LoginAcknowledged, LoginFinished};
 use crate::packets::play::{AcceptTeleportation, MovePlayerPosRot, PlayerPosition};
-use crate::packets::{ClientInfo, Packet, ids, split_id};
+use crate::packets::{ClientInfo, Direction, Packet, Space, ids, split_id};
 use crate::session::{Leg, Phase};
+use crate::version::{self, Version};
 use mccore::{Error, Vec3};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -27,9 +29,13 @@ pub struct Bot<R, W> {
     pub login_finished_raw: Option<Vec<u8>>,
 }
 
-fn raw(id: i32, body: &[u8]) -> Vec<u8> {
+/// A serverbound packet with `v`'s wire id for internal id `id`.
+fn raw(v: &Version, phase: Phase, id: i32, body: &[u8]) -> Vec<u8> {
+    let wire = v
+        .wire_id(Space::new(phase, Direction::Serverbound), id)
+        .unwrap_or_else(|| panic!("serverbound {id:#x} not in {v:?}"));
     let mut w = crate::codec::Writer::new();
-    w.varint(id).bytes(body);
+    w.varint(wire).bytes(body);
     w.into_inner()
 }
 
@@ -59,77 +65,68 @@ where
         port: u16,
         protocol: i32,
     ) -> Result<LoginFinished, Error> {
+        // An unbundled protocol still gets a handshake (to test refusals), with the newest ids.
+        self.leg.version = version::by_protocol(protocol).unwrap_or(version::latest());
+        let v = self.leg.version;
         self.leg
-            .send(
-                &Intention {
-                    protocol_version: protocol,
-                    address: host.into(),
-                    port,
-                    intent: Intent::Login,
-                }
-                .encode(),
-            )
+            .send_packet(&Intention {
+                protocol_version: protocol,
+                address: host.into(),
+                port,
+                intent: Intent::Login,
+            })
             .await?;
         self.leg.phase = Phase::Login;
         self.leg
-            .send(
-                &Hello {
-                    name: name.into(),
-                    uuid: Uuid::from_u128(0x1234),
-                }
-                .encode(),
-            )
+            .send_packet(&Hello {
+                name: name.into(),
+                uuid: Uuid::from_u128(0x1234),
+            })
             .await?;
         loop {
             let p = self.leg.recv("login").await?;
-            let (id, _) = split_id(&p).map_err(|e| Error::Protocol(e.to_string()))?;
+            let id = self.leg.internal_id(Direction::Clientbound, &p)?;
             use ids::login::clientbound as cb;
             match id {
                 cb::LOGIN_DISCONNECT => {
-                    let d = LoginDisconnect::decode(&p).unwrap();
+                    let d = LoginDisconnect::decode_for(v, &p).unwrap();
                     return Err(Error::Protocol(format!("login disconnect: {}", d.reason())));
                 }
                 cb::HELLO => {
-                    let req = EncryptionRequest::decode(&p).unwrap();
+                    let req = EncryptionRequest::decode_for(v, &p).unwrap();
                     let secret = crypto::new_shared_secret();
                     let (s, t) =
                         crypto::client_response(&req.public_key, &secret, &req.verify_token)
                             .unwrap();
                     self.leg
-                        .send(
-                            &Key {
-                                shared_secret: s,
-                                verify_token: t,
-                            }
-                            .encode(),
-                        )
+                        .send_packet(&Key {
+                            shared_secret: s,
+                            verify_token: t,
+                        })
                         .await?;
                     self.leg.inbound.enable_encryption(&secret);
                     self.leg.outbound.enable_encryption(&secret);
                 }
                 cb::LOGIN_COMPRESSION => {
-                    let c = LoginCompression::decode(&p).unwrap();
+                    let c = LoginCompression::decode_for(v, &p).unwrap();
                     let t = crate::frame::threshold_from_wire(c.threshold);
                     self.leg.inbound.set_compression(t);
                     self.leg.outbound.set_compression(t);
                 }
                 cb::CUSTOM_QUERY => {
                     // Vanilla answers every login plugin request with "not understood".
-                    let q = crate::packets::login::CustomQuery::decode(&p).unwrap();
+                    let q = crate::packets::login::CustomQuery::decode_for(v, &p).unwrap();
                     self.leg
-                        .send(
-                            &crate::packets::login::CustomQueryAnswer {
-                                message_id: q.message_id,
-                                data: None,
-                            }
-                            .encode(),
-                        )
+                        .send_packet(&crate::packets::login::CustomQueryAnswer {
+                            message_id: q.message_id,
+                            data: None,
+                        })
                         .await?;
                 }
                 cb::LOGIN_FINISHED => {
-                    let f = LoginFinished::decode(&p).unwrap();
+                    let f = LoginFinished::decode_for(v, &p).unwrap();
                     self.login_finished_raw = Some(p.clone());
-                    self.leg.send(&LoginAcknowledged.encode()).await?;
+                    self.leg.send_packet(&LoginAcknowledged).await?;
                     self.leg.phase = Phase::Configuration;
                     // What the vanilla client sends first in configuration.
                     let info = ClientInfo {
@@ -144,13 +141,19 @@ where
                         particle_status: 0,
                     };
                     self.leg
-                        .send(&crate::packets::config::ClientInformation(info).encode())
+                        .send_packet(&crate::packets::config::ClientInformation(info))
                         .await?;
                     self.profile = Some(f.clone());
                     return Ok(f);
                 }
                 other => {
-                    return Err(Error::Protocol(format!("unexpected login packet {other}")));
+                    let name = crate::packets::internal_name(
+                        Space::new(Phase::Login, Direction::Clientbound),
+                        other,
+                    );
+                    return Err(Error::Protocol(format!(
+                        "unexpected login packet {other} ({name:?}) in {v:?}"
+                    )));
                 }
             }
         }
@@ -171,15 +174,18 @@ where
             Ok(Ok(Some(p))) => p,
         };
         let phase = self.leg.phase;
-        let (id, body) = split_id(&p).map_err(|e| Error::Protocol(e.to_string()))?;
+        let v = self.leg.version;
+        let (_, body) = split_id(&p).map_err(|e| Error::Protocol(e.to_string()))?;
+        let id = self.leg.internal_id(Direction::Clientbound, &p)?;
+        let raw = |id: i32, body: &[u8]| raw(v, phase, id, body);
         match phase {
             Phase::Configuration => {
                 use ids::configuration::{clientbound as cb, serverbound as sb};
                 match id {
                     cb::SELECT_KNOWN_PACKS => {
-                        let k = SelectKnownPacksClientbound::decode(&p).unwrap();
+                        let k = SelectKnownPacksClientbound::decode_for(v, &p).unwrap();
                         self.leg
-                            .send(&SelectKnownPacksServerbound { packs: k.packs }.encode())
+                            .send_packet(&SelectKnownPacksServerbound { packs: k.packs })
                             .await?;
                     }
                     cb::KEEP_ALIVE => self.leg.send(&raw(sb::KEEP_ALIVE, body)).await?,
@@ -201,33 +207,27 @@ where
                     cb::KEEP_ALIVE => self.leg.send(&raw(sb::KEEP_ALIVE, body)).await?,
                     cb::PING => self.leg.send(&raw(sb::PONG, body)).await?,
                     cb::PLAYER_POSITION => {
-                        let t = PlayerPosition::decode(&p).unwrap();
+                        let t = PlayerPosition::decode_for(v, &p).unwrap();
                         let (pos, yaw, pitch) =
                             t.apply(self.position.unwrap_or_default(), self.yaw, self.pitch);
                         self.position = Some(pos);
                         self.yaw = yaw;
                         self.pitch = pitch;
                         self.leg
-                            .send(
-                                &AcceptTeleportation {
-                                    teleport_id: t.teleport_id,
-                                    position: pos,
-                                    yaw,
-                                    pitch,
-                                }
-                                .encode(),
-                            )
+                            .send_packet(&AcceptTeleportation {
+                                teleport_id: t.teleport_id,
+                                position: pos,
+                                yaw,
+                                pitch,
+                            })
                             .await?;
                         self.leg
-                            .send(
-                                &MovePlayerPosRot {
-                                    position: pos,
-                                    yaw,
-                                    pitch,
-                                    flags: 0,
-                                }
-                                .encode(),
-                            )
+                            .send_packet(&MovePlayerPosRot {
+                                position: pos,
+                                yaw,
+                                pitch,
+                                flags: 0,
+                            })
                             .await?;
                         if !self.loaded_sent {
                             self.loaded_sent = true;

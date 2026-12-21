@@ -192,7 +192,13 @@ proxy it is omitted.
   XBL -> XSTS (`rp://api.minecraftservices.com/`) -> `login_with_xbox` -> profile; session server `join`
   during encryption. The client leg verifies the connecting player through the session server when
   `online_mode` is set, otherwise accepts offline.
-- Protocol version: Java 26.3 is protocol 777 (2026-09-15). The client's declared protocol is forwarded as is.
+- Protocol versions: several releases are bundled (26.3 = protocol 777, 26.4.1 = 779; `crates/java/src/version.rs`).
+  The version of a session is the protocol the client declares in its handshake, forwarded upstream as is,
+  so both legs speak it; other protocols get a login disconnect naming the supported versions (server list
+  pings work for any protocol). Code names packets by internal ids (the union of every version's packets);
+  each version's table maps wire ids to internal ids and back by array index, once per packet on the relay.
+  Registries and translations are per version. Packet layouts are shared code, so a new release is a data
+  regeneration plus a check of the layouts the observer decodes.
 - Chat signing: commands without signed arguments use the unsigned `chat_command` packet. Chat as the player
   is sent as `/tellraw @a` through a command so it never conflicts with the client's signed chat session.
 - Watched packets: `login`/`respawn` (dimension), `player_position` (both directions), `system_chat`,
@@ -200,9 +206,9 @@ proxy it is omitted.
   `entity_position*`/`teleport_entity`, `update_time`, `set_health`, `container_set_content/slot`,
   `set_held_slot`, `block_update`, `section_blocks_update`, `level_chunk_with_light`, `forget_level_chunk`,
   `set_title_text`, `disconnect`, plus the client's `chat_command` to learn conventions.
-- Block state registry: Java does not send block state names over the wire. A generated data file for the
-  supported version lives in `crates/java/data/` with its provenance documented; chunk decoding without it
-  degrades to numeric state ids.
+- Block state registry: Java does not send block state names over the wire. Generated data files for each
+  bundled version live in `crates/java/data/<version>/` with their provenance documented; unknown state ids
+  decode as `minecraft:unknown[state_id=N]`.
 
 ## Authentication (`crates/auth`)
 

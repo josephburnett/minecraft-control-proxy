@@ -21,6 +21,7 @@ pub struct PingRequest {
 
 impl Packet for PingRequest {
     const ID: i32 = sb::PING_REQUEST;
+    const SPACE: super::Space = sb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(PingRequest {
             timestamp: r.i64()?,
@@ -45,6 +46,7 @@ impl StatusResponse {
 
 impl Packet for StatusResponse {
     const ID: i32 = cb::STATUS_RESPONSE;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(StatusResponse {
             json: r.string(32767)?,
@@ -63,6 +65,7 @@ pub struct PongResponse {
 
 impl Packet for PongResponse {
     const ID: i32 = cb::PONG_RESPONSE;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(PongResponse {
             timestamp: r.i64()?,

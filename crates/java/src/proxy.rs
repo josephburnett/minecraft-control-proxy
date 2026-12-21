@@ -14,7 +14,7 @@ use crate::relay::{self, PhaseCell, RelayEnd};
 use crate::resolve;
 use crate::session::{
     self, ClientAuth, HasJoinedFn, Identity, Leg, TcpLeg, UpstreamTarget, accept_client,
-    dial_upstream, read_intention, refuse,
+    dial_upstream, read_intention, refuse, select_version,
 };
 use crate::{Config, ServerStatus, UpstreamConfig};
 use mccore::{
@@ -183,6 +183,13 @@ impl Proxy {
             leg.close().await;
             return;
         }
+        let version = match select_version(&mut leg, &intention).await {
+            Ok(v) => v,
+            Err(e) => {
+                log::info!("{}: {peer}: {e}", self.config.name);
+                return;
+            }
+        };
         if self.busy.swap(true, Ordering::AcqRel) {
             log::info!("{}: refusing {peer}: a session is active", self.config.name);
             if leg.recv("login hello").await.is_ok() {
@@ -194,7 +201,12 @@ impl Proxy {
             }
             return;
         }
-        log::info!("{}: game client {peer} connecting", self.config.name);
+        log::info!(
+            "{}: game client {peer} connecting with {} (protocol {})",
+            self.config.name,
+            version.name(),
+            version.protocol()
+        );
         let result = self.run_session(leg, intention, peer).await;
         let detail = match &result {
             Ok(end) => {
@@ -345,8 +357,11 @@ impl Proxy {
             }
             Err(e) => {
                 log::debug!("{}: upstream status: {e}", self.config.name);
+                let name = crate::version::by_protocol(protocol)
+                    .map(|v| v.name().to_owned())
+                    .unwrap_or_else(crate::version::supported_names);
                 serde_json::json!({
-                    "version": {"name": crate::GAME_VERSION, "protocol": protocol},
+                    "version": {"name": name, "protocol": protocol},
                     "description": {"text": format!("mcbridge: upstream unreachable ({e})")},
                 })
                 .to_string()
@@ -549,6 +564,49 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("could not reach"), "{err}");
         wait_status(&proxy, Status::Disconnected).await;
+    }
+
+    #[tokio::test]
+    async fn unsupported_protocol_is_refused_and_pings_work_for_any_protocol() {
+        let dead = {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap()
+        };
+        let proxy = Proxy::start(config(dead, false), None).await.unwrap();
+        let stream = TcpStream::connect(proxy.local_addr()).await.unwrap();
+        let mut bot = Bot::new(Leg::tcp(stream, "proxy"));
+        let err = bot
+            .login("Steve", "localhost", 25565, 770)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains(
+                "mcbridge supports Minecraft 26.3 and 26.4.1; this client uses protocol 770"
+            ),
+            "{err}"
+        );
+        // Refused before a session started.
+        assert_eq!(proxy.snapshot().status, Status::WaitingForClient);
+
+        // A server list ping from an unknown protocol is still answered.
+        let stream = TcpStream::connect(proxy.local_addr()).await.unwrap();
+        let mut leg = Leg::tcp(stream, "proxy");
+        leg.send(
+            &Intention {
+                protocol_version: 9999,
+                address: "localhost".into(),
+                port: 25565,
+                intent: Intent::Status,
+            }
+            .encode(),
+        )
+        .await
+        .unwrap();
+        leg.send(&StatusRequest.encode()).await.unwrap();
+        let resp = StatusResponse::decode(&leg.recv("status").await.unwrap()).unwrap();
+        let status = resp.status().unwrap();
+        assert_eq!(status.version.protocol, 9999);
+        assert_eq!(status.version.name, "26.3 and 26.4.1");
     }
 
     /// Full session: online-mode client leg (stubbed session server), offline upstream with

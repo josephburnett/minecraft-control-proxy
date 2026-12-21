@@ -5,26 +5,144 @@
 //! the same JSON-shaped walk: `text`, `translate` (+ `with`, `fallback`), `score`, `selector`,
 //! `keybind`, then `extra`. Legacy `§` formatting codes are stripped.
 //!
-//! Translations come from `data/lang_en_us.txt`, a filtered copy of the 26.3 `en_us.json`
-//! (chat, commands, deaths, block/item/entity names). Unknown keys render as the key followed
-//! by its arguments in brackets.
+//! Translations come from a [`Lang`]: each version's `data/<version>/lang_en_us.txt`, a filtered
+//! copy of its `en_us.json` (chat, commands, deaths, block/item/entity names). Sessions render
+//! with their version's [`Lang`]; the free functions here use [`crate::version::latest`]'s
+//! (status pings and login messages, which precede or lack a session version). Unknown keys
+//! render as the key followed by its arguments in brackets.
 
 use crate::nbt;
 use serde_json::Value as J;
 use std::collections::HashMap;
-use std::sync::OnceLock;
 
-const LANG: &str = include_str!("../data/lang_en_us.txt");
 const MAX_DEPTH: usize = 64;
 
-fn lang() -> &'static HashMap<&'static str, String> {
-    static TABLE: OnceLock<HashMap<&'static str, String>> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        LANG.lines()
-            .filter_map(|line| line.split_once('\t'))
-            .map(|(k, v)| (k, unescape(v)))
-            .collect()
-    })
+/// English translations of one version.
+#[derive(Debug)]
+pub struct Lang {
+    table: HashMap<&'static str, String>,
+}
+
+impl Lang {
+    /// Parse `key<TAB>value` lines.
+    pub fn parse(src: &'static str) -> Lang {
+        Lang {
+            table: src
+                .lines()
+                .filter_map(|line| line.split_once('\t'))
+                .map(|(k, v)| (k, unescape(v)))
+                .collect(),
+        }
+    }
+
+    /// English translation of a key, if known.
+    pub fn translation(&self, key: &str) -> Option<&str> {
+        self.table.get(key).map(String::as_str)
+    }
+
+    /// Render a translation key with already-flattened arguments.
+    pub fn translate(&self, key: &str, args: &[String], fallback: Option<&str>) -> String {
+        match self.translation(key).or(fallback) {
+            Some(fmt) => format_translation(fmt, args),
+            None if args.is_empty() => key.to_owned(),
+            None => format!("{key} [{}]", args.join(", ")),
+        }
+    }
+
+    /// Flatten a JSON text component.
+    pub fn plain_from_json(&self, v: &J) -> String {
+        let mut out = String::new();
+        self.flatten(v, &mut out, 0);
+        out
+    }
+
+    /// Flatten a JSON text component given as a string; non-JSON input is treated as plain
+    /// text.
+    pub fn plain_from_json_str(&self, s: &str) -> String {
+        match serde_json::from_str::<J>(s) {
+            Ok(v) => self.plain_from_json(&v),
+            Err(_) => strip_legacy(s),
+        }
+    }
+
+    /// Flatten an NBT text component (as carried in play packets).
+    pub fn plain_from_nbt(&self, v: &nbt::Value) -> String {
+        match v {
+            nbt::Value::String(s) => strip_legacy(s),
+            other => self.plain_from_json(&other.to_json()),
+        }
+    }
+
+    /// Render a chat message from its decoration and flattened parts.
+    pub fn format_chat(
+        &self,
+        translation_key: &str,
+        params: &[ChatParam],
+        sender: &str,
+        target: Option<&str>,
+        content: &str,
+    ) -> String {
+        let args: Vec<String> = params
+            .iter()
+            .map(|p| match p {
+                ChatParam::Sender => sender.to_owned(),
+                ChatParam::Target => target.unwrap_or_default().to_owned(),
+                ChatParam::Content => content.to_owned(),
+            })
+            .collect();
+        self.translate(translation_key, &args, None)
+    }
+
+    fn flatten(&self, v: &J, out: &mut String, depth: usize) {
+        if depth > MAX_DEPTH {
+            return;
+        }
+        match v {
+            J::String(s) => out.push_str(&strip_legacy(s)),
+            J::Number(n) => out.push_str(&n.to_string()),
+            J::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            J::Null => {}
+            J::Array(items) => {
+                for item in items {
+                    self.flatten(item, out, depth + 1);
+                }
+            }
+            J::Object(map) => {
+                if let Some(t) = map.get("text").or_else(|| map.get("")) {
+                    self.flatten(t, out, depth + 1);
+                } else if let Some(J::String(key)) = map.get("translate") {
+                    let args: Vec<String> = match map.get("with") {
+                        Some(J::Array(items)) => items
+                            .iter()
+                            .map(|a| {
+                                let mut s = String::new();
+                                self.flatten(a, &mut s, depth + 1);
+                                s
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    let fallback = map.get("fallback").and_then(J::as_str);
+                    out.push_str(&self.translate(key, &args, fallback));
+                } else if let Some(J::Object(score)) = map.get("score") {
+                    if let Some(v) = score.get("value") {
+                        self.flatten(v, out, depth + 1);
+                    }
+                } else if let Some(J::String(sel)) = map.get("selector") {
+                    out.push_str(sel);
+                } else if let Some(J::String(k)) = map.get("keybind") {
+                    out.push_str(k);
+                }
+                if let Some(extra) = map.get("extra") {
+                    self.flatten(extra, out, depth + 1);
+                }
+            }
+        }
+    }
+}
+
+fn lang() -> &'static Lang {
+    crate::version::latest().lang()
 }
 
 fn unescape(v: &str) -> String {
@@ -48,9 +166,9 @@ fn unescape(v: &str) -> String {
     out
 }
 
-/// English translation of a key, if known.
+/// English translation of a key, if known ([`crate::version::latest`]).
 pub fn translation(key: &str) -> Option<&'static str> {
-    lang().get(key).map(String::as_str)
+    lang().translation(key)
 }
 
 /// Remove legacy `§x` formatting codes.
@@ -119,83 +237,24 @@ pub fn format_translation(fmt: &str, args: &[String]) -> String {
     out
 }
 
-/// Render a translation key with already-flattened arguments.
+/// Render a translation key with already-flattened arguments ([`crate::version::latest`]).
 pub fn translate(key: &str, args: &[String], fallback: Option<&str>) -> String {
-    match translation(key).or(fallback) {
-        Some(fmt) => format_translation(fmt, args),
-        None if args.is_empty() => key.to_owned(),
-        None => format!("{key} [{}]", args.join(", ")),
-    }
+    lang().translate(key, args, fallback)
 }
 
-/// Flatten a JSON text component.
+/// Flatten a JSON text component ([`crate::version::latest`]'s translations).
 pub fn plain_from_json(v: &J) -> String {
-    let mut out = String::new();
-    flatten(v, &mut out, 0);
-    out
+    lang().plain_from_json(v)
 }
 
 /// Flatten a JSON text component given as a string; non-JSON input is treated as plain text.
 pub fn plain_from_json_str(s: &str) -> String {
-    match serde_json::from_str::<J>(s) {
-        Ok(v) => plain_from_json(&v),
-        Err(_) => strip_legacy(s),
-    }
+    lang().plain_from_json_str(s)
 }
 
-/// Flatten an NBT text component (as carried in play packets).
+/// Flatten an NBT text component ([`crate::version::latest`]'s translations).
 pub fn plain_from_nbt(v: &nbt::Value) -> String {
-    match v {
-        nbt::Value::String(s) => strip_legacy(s),
-        other => plain_from_json(&other.to_json()),
-    }
-}
-
-fn flatten(v: &J, out: &mut String, depth: usize) {
-    if depth > MAX_DEPTH {
-        return;
-    }
-    match v {
-        J::String(s) => out.push_str(&strip_legacy(s)),
-        J::Number(n) => out.push_str(&n.to_string()),
-        J::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        J::Null => {}
-        J::Array(items) => {
-            for item in items {
-                flatten(item, out, depth + 1);
-            }
-        }
-        J::Object(map) => {
-            if let Some(t) = map.get("text").or_else(|| map.get("")) {
-                flatten(t, out, depth + 1);
-            } else if let Some(J::String(key)) = map.get("translate") {
-                let args: Vec<String> = match map.get("with") {
-                    Some(J::Array(items)) => items
-                        .iter()
-                        .map(|a| {
-                            let mut s = String::new();
-                            flatten(a, &mut s, depth + 1);
-                            s
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                let fallback = map.get("fallback").and_then(J::as_str);
-                out.push_str(&translate(key, &args, fallback));
-            } else if let Some(J::Object(score)) = map.get("score") {
-                if let Some(v) = score.get("value") {
-                    flatten(v, out, depth + 1);
-                }
-            } else if let Some(J::String(sel)) = map.get("selector") {
-                out.push_str(sel);
-            } else if let Some(J::String(k)) = map.get("keybind") {
-                out.push_str(k);
-            }
-            if let Some(extra) = map.get("extra") {
-                flatten(extra, out, depth + 1);
-            }
-        }
-    }
+    lang().plain_from_nbt(v)
 }
 
 /// Which argument a chat decoration parameter refers to.
@@ -242,7 +301,7 @@ pub fn vanilla_chat_decoration(name: &str) -> Option<(&'static str, &'static [Ch
     })
 }
 
-/// Render a chat message from its decoration and flattened parts.
+/// Render a chat message from its decoration and flattened parts ([`crate::version::latest`]).
 pub fn format_chat(
     translation_key: &str,
     params: &[ChatParam],
@@ -250,15 +309,7 @@ pub fn format_chat(
     target: Option<&str>,
     content: &str,
 ) -> String {
-    let args: Vec<String> = params
-        .iter()
-        .map(|p| match p {
-            ChatParam::Sender => sender.to_owned(),
-            ChatParam::Target => target.unwrap_or_default().to_owned(),
-            ChatParam::Content => content.to_owned(),
-        })
-        .collect();
-    translate(translation_key, &args, None)
+    lang().format_chat(translation_key, params, sender, target, content)
 }
 
 #[cfg(test)]

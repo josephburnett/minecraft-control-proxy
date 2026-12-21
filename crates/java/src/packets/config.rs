@@ -46,6 +46,7 @@ pub struct Ping {
 
 impl Packet for Ping {
     const ID: i32 = cb::PING;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Ping { id: r.i32()? })
     }
@@ -147,6 +148,7 @@ impl RegistryData {
 
 impl Packet for RegistryData {
     const ID: i32 = cb::REGISTRY_DATA;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         let registry = r.identifier()?;
         let entries = r.array_of(usize::MAX, |r| {
@@ -197,6 +199,7 @@ pub struct SelectKnownPacksClientbound {
 
 impl Packet for SelectKnownPacksClientbound {
     const ID: i32 = cb::SELECT_KNOWN_PACKS;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(SelectKnownPacksClientbound {
             packs: read_packs(r, usize::MAX)?,
@@ -215,6 +218,7 @@ pub struct CodeOfConduct {
 
 impl Packet for CodeOfConduct {
     const ID: i32 = cb::CODE_OF_CONDUCT;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(CodeOfConduct {
             text: r.string(32767)?,
@@ -258,6 +262,7 @@ pub struct Pong {
 
 impl Packet for Pong {
     const ID: i32 = sb::PONG;
+    const SPACE: super::Space = sb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Pong { id: r.i32()? })
     }
@@ -277,6 +282,7 @@ pub struct ResourcePackResponse {
 
 impl Packet for ResourcePackResponse {
     const ID: i32 = sb::RESOURCE_PACK;
+    const SPACE: super::Space = sb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(ResourcePackResponse {
             uuid: r.uuid()?,
@@ -296,6 +302,7 @@ pub struct SelectKnownPacksServerbound {
 
 impl Packet for SelectKnownPacksServerbound {
     const ID: i32 = sb::SELECT_KNOWN_PACKS;
+    const SPACE: super::Space = sb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(SelectKnownPacksServerbound {
             packs: read_packs(r, 64)?,

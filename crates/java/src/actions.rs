@@ -317,7 +317,7 @@ mod tests {
                     for (delay, content, overlay) in lines {
                         tokio::time::sleep(Duration::from_millis(delay)).await;
                         let p = SystemChat { content, overlay }.encode();
-                        obs.observe(Dir::Clientbound, Phase::Play, &p);
+                        obs.observe(crate::version::oldest(), Dir::Clientbound, Phase::Play, &p);
                     }
                 });
             }

@@ -42,6 +42,7 @@ pub struct Intention {
 
 impl Packet for Intention {
     const ID: i32 = sb::INTENTION;
+    const SPACE: super::Space = sb::SPACE;
 
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         let protocol_version = r.varint()?;

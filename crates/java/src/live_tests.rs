@@ -1,6 +1,8 @@
 //! Integration tests against a live offline-mode server (`MCBRIDGE_JAVA=host:port`), e.g.
 //! `test/compose.yml`'s Java service on 127.0.0.1:25570 (`OPS: mcbridge`). Run with
-//! `cargo test -p mcbridge-java -- --ignored --nocapture`.
+//! `cargo test -p mcbridge-java -- --ignored --nocapture`. The test bot declares protocol
+//! `MCBRIDGE_JAVA_PROTOCOL` (default: the oldest bundled version, 777), which must match the
+//! server's version.
 
 use crate::actions::Actions;
 use crate::observe::Observer;
@@ -22,6 +24,14 @@ fn server() -> Option<String> {
         eprintln!("MCBRIDGE_JAVA not set; skipping live test");
     }
     s
+}
+
+/// Protocol the test bot declares.
+fn protocol() -> i32 {
+    std::env::var("MCBRIDGE_JAVA_PROTOCOL")
+        .ok()
+        .map(|p| p.parse().expect("MCBRIDGE_JAVA_PROTOCOL is a number"))
+        .unwrap_or_else(|| crate::version::oldest().protocol())
 }
 
 async fn wait_for<T>(timeout: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T> {
@@ -133,7 +143,7 @@ async fn live_dial_direct() {
     let mut bot = Bot::new(Leg::new(br, bw, "proxy"));
     let bot_task = tokio::spawn(async move {
         let f = bot
-            .login("mcbridge", "localhost", 25565, crate::PROTOCOL_VERSION)
+            .login("mcbridge", "localhost", 25565, protocol())
             .await
             .unwrap();
         (bot, f)
@@ -141,6 +151,10 @@ async fn live_dial_direct() {
 
     let mut cleg = Leg::new(pr, pw, "client");
     let intention = session::read_intention(&mut cleg).await.unwrap();
+    let v = session::select_version(&mut cleg, &intention)
+        .await
+        .unwrap();
+    eprintln!("client speaks {v:?}");
     let mut client = session::accept_client(cleg, intention, &ClientAuth::offline())
         .await
         .unwrap();
@@ -264,12 +278,7 @@ async fn live_chain_through_proxy() {
     let stream = tokio::net::TcpStream::connect(listen).await.unwrap();
     let mut bot = Bot::new(Leg::tcp(stream, "proxy"));
     let f = bot
-        .login(
-            "mcbridge",
-            "localhost",
-            listen.port(),
-            crate::PROTOCOL_VERSION,
-        )
+        .login("mcbridge", "localhost", listen.port(), protocol())
         .await
         .unwrap();
     eprintln!("chain login in {} ms", started.elapsed().as_millis());
@@ -279,7 +288,7 @@ async fn live_chain_through_proxy() {
     let s2 = tokio::net::TcpStream::connect(listen).await.unwrap();
     let mut bot2 = Bot::new(Leg::tcp(s2, "proxy"));
     let busy = bot2
-        .login("other", "localhost", listen.port(), crate::PROTOCOL_VERSION)
+        .login("other", "localhost", listen.port(), protocol())
         .await;
     eprintln!("second client: {busy:?}");
     assert!(format!("{busy:?}").contains("busy"));
@@ -329,14 +338,9 @@ async fn live_chain_through_proxy() {
     // And a new session works.
     let stream = tokio::net::TcpStream::connect(listen).await.unwrap();
     let mut bot = Bot::new(Leg::tcp(stream, "proxy"));
-    bot.login(
-        "mcbridge",
-        "localhost",
-        listen.port(),
-        crate::PROTOCOL_VERSION,
-    )
-    .await
-    .unwrap();
+    bot.login("mcbridge", "localhost", listen.port(), protocol())
+        .await
+        .unwrap();
     let bot_run = tokio::spawn(bot.run());
     let again = wait_for(Duration::from_secs(10), || {
         (proxy.snapshot().status == mccore::Status::Connected).then_some(())

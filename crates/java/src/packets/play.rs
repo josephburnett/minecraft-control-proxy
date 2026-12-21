@@ -264,6 +264,7 @@ pub struct AddEntity {
 
 impl Packet for AddEntity {
     const ID: i32 = cb::ADD_ENTITY;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(AddEntity {
             entity_id: r.varint()?,
@@ -299,6 +300,7 @@ pub struct BlockUpdate {
 
 impl Packet for BlockUpdate {
     const ID: i32 = cb::BLOCK_UPDATE;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(BlockUpdate {
             pos: r.block_pos()?,
@@ -324,11 +326,19 @@ impl ContainerSetContent {
     /// [`Error::UnsupportedComponent`]: returns window id, state id and the slots before the
     /// first undecodable one.
     pub fn decode_prefix(packet: &[u8]) -> Result<(i32, i32, SlotsPrefix)> {
-        let mut r = Reader::new(packet);
+        Self::decode_prefix_for(crate::version::oldest(), packet)
+    }
+
+    /// [`ContainerSetContent::decode_prefix`] for a packet with `v`'s wire id.
+    pub fn decode_prefix_for(
+        v: &'static crate::version::Version,
+        packet: &[u8],
+    ) -> Result<(i32, i32, SlotsPrefix)> {
+        let mut r = Reader::with_version(packet, v);
         let id = r.varint()?;
-        if id != Self::ID {
+        if v.internal_id(Self::SPACE, id) != Self::ID {
             return Err(Error::UnexpectedId {
-                expected: Self::ID,
+                expected: v.wire_id(Self::SPACE, Self::ID).unwrap_or(-1),
                 got: id,
             });
         }
@@ -340,6 +350,7 @@ impl ContainerSetContent {
 
 impl Packet for ContainerSetContent {
     const ID: i32 = cb::CONTAINER_SET_CONTENT;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(ContainerSetContent {
             window_id: r.varint()?,
@@ -367,6 +378,7 @@ pub struct ContainerSetSlot {
 
 impl Packet for ContainerSetSlot {
     const ID: i32 = cb::CONTAINER_SET_SLOT;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(ContainerSetSlot {
             window_id: r.varint()?,
@@ -399,6 +411,7 @@ pub struct DisguisedChat {
 
 impl Packet for DisguisedChat {
     const ID: i32 = cb::DISGUISED_CHAT;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(DisguisedChat {
             message: Text::read(r)?,
@@ -451,6 +464,7 @@ pub struct EntityPositionSync {
 
 impl Packet for EntityPositionSync {
     const ID: i32 = cb::ENTITY_POSITION_SYNC;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         let entity_id = r.varint()?;
         let path = match r.varint()? {
@@ -498,6 +512,7 @@ pub struct ForgetLevelChunk {
 
 impl Packet for ForgetLevelChunk {
     const ID: i32 = cb::FORGET_LEVEL_CHUNK;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         // Z first: the client reads one long with Z in the upper half.
         let chunk_z = r.i32()?;
@@ -525,6 +540,7 @@ impl GameEvent {
 
 impl Packet for GameEvent {
     const ID: i32 = cb::GAME_EVENT;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(GameEvent {
             event: r.u8()?,
@@ -610,6 +626,7 @@ pub struct LevelChunkWithLight {
 
 impl Packet for LevelChunkWithLight {
     const ID: i32 = cb::LEVEL_CHUNK_WITH_LIGHT;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(LevelChunkWithLight {
             chunk_x: r.i32()?,
@@ -671,6 +688,7 @@ pub struct Login {
 
 impl Packet for Login {
     const ID: i32 = cb::LOGIN;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Login {
             entity_id: r.i32()?,
@@ -800,6 +818,7 @@ pub struct MoveEntityPos {
 
 impl Packet for MoveEntityPos {
     const ID: i32 = cb::MOVE_ENTITY_POS;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         let entity_id = r.varint()?;
         let (delta, on_ground) = VecDelta::read_with_flags(r)?;
@@ -827,6 +846,7 @@ pub struct MoveEntityPosRot {
 
 impl Packet for MoveEntityPosRot {
     const ID: i32 = cb::MOVE_ENTITY_POS_ROT;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         let entity_id = r.varint()?;
         let (delta, on_ground) = VecDelta::read_with_flags(r)?;
@@ -856,6 +876,7 @@ pub struct MoveEntityRot {
 
 impl Packet for MoveEntityRot {
     const ID: i32 = cb::MOVE_ENTITY_ROT;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(MoveEntityRot {
             entity_id: r.varint()?,
@@ -903,6 +924,7 @@ pub struct PlayerChat {
 
 impl Packet for PlayerChat {
     const ID: i32 = cb::PLAYER_CHAT;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         let global_index = r.varint()?;
         let sender = r.uuid()?;
@@ -976,6 +998,7 @@ pub struct PlayerInfoRemove {
 
 impl Packet for PlayerInfoRemove {
     const ID: i32 = cb::PLAYER_INFO_REMOVE;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         let n = r.count("uuids", usize::MAX, 16)?;
         Ok(PlayerInfoRemove {
@@ -1053,6 +1076,7 @@ impl PlayerInfoUpdate {
 
 impl Packet for PlayerInfoUpdate {
     const ID: i32 = cb::PLAYER_INFO_UPDATE;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         let a = r.u8()?;
         let has = |bit: u8| a & bit != 0;
@@ -1190,6 +1214,7 @@ impl PlayerPosition {
 
 impl Packet for PlayerPosition {
     const ID: i32 = cb::PLAYER_POSITION;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(PlayerPosition {
             teleport_id: r.varint()?,
@@ -1216,6 +1241,7 @@ pub struct RemoveEntities {
 
 impl Packet for RemoveEntities {
     const ID: i32 = cb::REMOVE_ENTITIES;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(RemoveEntities {
             entity_ids: r.array_of(usize::MAX, |r| r.varint())?,
@@ -1238,6 +1264,7 @@ pub struct Respawn {
 
 impl Packet for Respawn {
     const ID: i32 = cb::RESPAWN;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Respawn {
             spawn: SpawnInfo::read(r)?,
@@ -1286,6 +1313,7 @@ impl SectionBlocksUpdate {
 
 impl Packet for SectionBlocksUpdate {
     const ID: i32 = cb::SECTION_BLOCKS_UPDATE;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         let pos = r.i64()?;
         let changes = r.array_of(4096, |r| {
@@ -1338,6 +1366,7 @@ pub struct SetHealth {
 
 impl Packet for SetHealth {
     const ID: i32 = cb::SET_HEALTH;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(SetHealth {
             health: r.f32()?,
@@ -1359,6 +1388,7 @@ pub struct SetHeldSlot {
 
 impl Packet for SetHeldSlot {
     const ID: i32 = cb::SET_HELD_SLOT;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(SetHeldSlot { slot: r.varint()? })
     }
@@ -1386,6 +1416,7 @@ pub struct SetTime {
 
 impl Packet for SetTime {
     const ID: i32 = cb::SET_TIME;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(SetTime {
             world_age: r.i64()?,
@@ -1430,6 +1461,7 @@ pub struct SystemChat {
 
 impl Packet for SystemChat {
     const ID: i32 = cb::SYSTEM_CHAT;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(SystemChat {
             content: Text::read(r)?,
@@ -1456,6 +1488,7 @@ pub struct TeleportEntity {
 
 impl Packet for TeleportEntity {
     const ID: i32 = cb::TELEPORT_ENTITY;
+    const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(TeleportEntity {
             entity_id: r.varint()?,
@@ -1491,6 +1524,7 @@ pub struct AcceptTeleportation {
 
 impl Packet for AcceptTeleportation {
     const ID: i32 = sb::ACCEPT_TELEPORTATION;
+    const SPACE: super::Space = sb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(AcceptTeleportation {
             teleport_id: r.varint()?,
@@ -1514,6 +1548,7 @@ pub struct ChatCommand {
 
 impl Packet for ChatCommand {
     const ID: i32 = sb::CHAT_COMMAND;
+    const SPACE: super::Space = sb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(ChatCommand {
             command: r.string(32767)?,
@@ -1573,6 +1608,7 @@ pub struct ChatCommandSigned {
 
 impl Packet for ChatCommandSigned {
     const ID: i32 = sb::CHAT_COMMAND_SIGNED;
+    const SPACE: super::Space = sb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(ChatCommandSigned {
             command: r.string(32767)?,
@@ -1611,6 +1647,7 @@ pub struct Chat {
 
 impl Packet for Chat {
     const ID: i32 = sb::CHAT;
+    const SPACE: super::Space = sb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Chat {
             message: r.string(256)?,
@@ -1637,6 +1674,7 @@ pub struct ChatSessionUpdate(pub ChatSession);
 
 impl Packet for ChatSessionUpdate {
     const ID: i32 = sb::CHAT_SESSION_UPDATE;
+    const SPACE: super::Space = sb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         ChatSession::read(r).map(ChatSessionUpdate)
     }
@@ -1654,6 +1692,7 @@ pub struct ClientCommand {
 
 impl Packet for ClientCommand {
     const ID: i32 = sb::CLIENT_COMMAND;
+    const SPACE: super::Space = sb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(ClientCommand {
             action: r.varint()?,
@@ -1690,6 +1729,7 @@ pub struct MovePlayerPos {
 
 impl Packet for MovePlayerPos {
     const ID: i32 = sb::MOVE_PLAYER_POS;
+    const SPACE: super::Space = sb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(MovePlayerPos {
             position: read_vec3(r)?,
@@ -1713,6 +1753,7 @@ pub struct MovePlayerPosRot {
 
 impl Packet for MovePlayerPosRot {
     const ID: i32 = sb::MOVE_PLAYER_POS_ROT;
+    const SPACE: super::Space = sb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(MovePlayerPosRot {
             position: read_vec3(r)?,
@@ -1737,6 +1778,7 @@ pub struct MovePlayerRot {
 
 impl Packet for MovePlayerRot {
     const ID: i32 = sb::MOVE_PLAYER_ROT;
+    const SPACE: super::Space = sb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(MovePlayerRot {
             yaw: r.f32()?,
@@ -1757,6 +1799,7 @@ pub struct MovePlayerStatusOnly {
 
 impl Packet for MovePlayerStatusOnly {
     const ID: i32 = sb::MOVE_PLAYER_STATUS_ONLY;
+    const SPACE: super::Space = sb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(MovePlayerStatusOnly { flags: r.u8()? })
     }
@@ -1773,6 +1816,7 @@ pub struct SetCarriedItem {
 
 impl Packet for SetCarriedItem {
     const ID: i32 = sb::SET_CARRIED_ITEM;
+    const SPACE: super::Space = sb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
         Ok(SetCarriedItem { slot: r.i16()? })
     }
@@ -2232,9 +2276,9 @@ mod tests {
 
     #[test]
     fn container_prefix_on_unsupported_component() {
-        let tool = super::super::slot::component_names()
-            .iter()
-            .position(|n| *n == "minecraft:tool")
+        let tool = crate::version::oldest()
+            .data_components()
+            .id("minecraft:tool")
             .unwrap() as i32;
         let mut w = Writer::new();
         w.varint(ContainerSetContent::ID)

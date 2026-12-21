@@ -1,38 +1,82 @@
-# Generated data for Java Edition 26.3 (protocol 777)
+# Generated data for the bundled Java Edition versions
+
+One directory per supported release; the proxy picks one per session from the protocol the game
+client declares in its handshake (`src/version.rs`).
+
+| Directory | Version | Protocol | Blocks / states | Items | Entity types | Data components | Packets | Lang keys |
+|---|---|---|---|---|---|---|---|---|
+| `26.3/` | 26.3 | 777 | 1286 / 35723 | 1658 | 161 | 122 | 260 | 4036 |
+| `26.4.1/` | 26.4.1 | 779 | 1311 / 37840 | 1686 | 163 | 123 | 264 | 4082 |
+
+Files in each directory:
 
 | File | Content |
 |---|---|
-| `blocks.txt` | One line per block: `name base_id default_id prop=v1,v2 ...`. Properties are sorted by name (Minecraft's `StateDefinition` order); state id = `base_id` + index over the cartesian product of the values, last property varying fastest. 1286 blocks, 35723 states. |
-| `items.txt` | `minecraft:item` names; line number (0-based) = protocol id. 1658 items. |
-| `entity_types.txt` | `minecraft:entity_type` names; line number = protocol id. 161 types. |
-| `data_components.txt` | `minecraft:data_component_type` names; line number = protocol id. 122 types. |
-| `lang_en_us.txt` | `key<TAB>value` from `en_us.json`, filtered to chat, commands, deaths, disconnects and block/item/entity names (4036 keys). `\\`, `\n`, `\t` are escaped. |
-| `../src/packet_ids.rs` | Packet id constants and names per state and direction. |
+| `packets.txt` | `protocol <n>`, then `<state> <direction> <id> <name>` per packet (`play clientbound 124 minecraft:system_chat`), from `packets.json`. Ids are dense per state and direction. |
+| `blocks.txt` | One line per block: `name base_id default_id prop=v1,v2 ...`. Properties are sorted by name (Minecraft's `StateDefinition` order); state id = `base_id` + index over the cartesian product of the values, last property varying fastest. |
+| `items.txt` | `minecraft:item` names; line number (0-based) = protocol id. |
+| `entity_types.txt` | `minecraft:entity_type` names; line number = protocol id. |
+| `data_components.txt` | `minecraft:data_component_type` names; line number = protocol id. |
+| `lang_en_us.txt` | `key<TAB>value` from `en_us.json`, filtered to chat, commands, deaths, disconnects and block/item/entity names. `\\`, `\n`, `\t` are escaped. |
 
-All files are written by `cargo run -p mcbridge-gendata -- java` (crate `crates/gendata`). It checks every block's computed state ids against the
-explicit `states` array in `blocks.json` and that registry ids are dense, and fails otherwise.
+From all directories together the generator also writes:
+
+| File | Content |
+|---|---|
+| `../src/packet_ids.rs` | Internal packet ids and names per state and direction: the union of every version's packets. They equal the oldest version's wire ids; packets added later are appended (doc comments say which versions lack a packet). |
+| `../src/supported.rs` | One `static Version` per directory (`include_str!` of its files) and `ALL`, oldest first. |
+
+All files are written by `cargo run -p mcbridge-gendata -- java` (crate `crates/gendata`). It checks
+every block's computed state ids against the explicit `states` array in `blocks.json`, that registry
+and packet ids are dense, and that no two versions share a protocol, and fails otherwise.
 
 ## Provenance
 
-- Version: 26.3 (`version.json` in the jar: `protocol_version` 777, `world_version` 5023,
-  build time 2026-09-15T11:20:48+00:00).
+### 26.3
+
+- `version.json` in the jar: `protocol_version` 777, `world_version` 5023, build time
+  2026-09-15T11:20:48+00:00.
 - Server jar: https://piston-data.mojang.com/v1/objects/33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c/server.jar,
   SHA-1 `33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c` (from the 26.3 entry of
   `version_manifest_v2.json`).
-- Generated: 2026-11-01, with Java 25 (`eclipse-temurin:25`; 26.3 requires Java 25).
+- Generated: 2026-11-01, with Java 25 (`eclipse-temurin:25`; 26.3 requires Java 25). Regenerated
+  into `26.3/` on 2026-12-20 with byte-identical output.
 - Inputs: `generated/reports/blocks.json`, `registries.json` and `packets.json` from the data
-  generator, and `assets/minecraft/lang/en_us.json` from the inner jar
+  generator, and `assets/minecraft/lang/en_us.json` and `version.json` from the inner jar
   (`META-INF/versions/26.3/server-26.3.jar`).
 
-## Regenerating
+### 26.4.1
+
+- `version.json` in the jar: `protocol_version` 779, `world_version` 5141, build time
+  2026-12-17T14:34:37+00:00.
+- Server jar: https://piston-data.mojang.com/v1/objects/20079a472e74225dc17f924ae69eb7710b372f58/server.jar,
+  SHA-1 `20079a472e74225dc17f924ae69eb7710b372f58` (from the 26.4.1 version JSON,
+  https://piston-meta.mojang.com/v1/packages/2e78ccd27d8b41f8450ba452a9d47689ee544578/26.4.1.json,
+  listed in `version_manifest_v2.json`).
+- Generated: 2026-12-20, with Java 25 (`itzg/minecraft-server:java25` run with
+  `--entrypoint java`).
+- Inputs: as for 26.3, from `META-INF/versions/26.4.1/server-26.4.1.jar`.
+
+## Regenerating, or adding a version
+
+Get the server jar URL from the version's entry in
+https://piston-meta.mojang.com/mc/game/version_manifest_v2.json (its `url` is a version JSON whose
+`downloads.server` has the jar's URL and SHA-1). The data generator needs Java 25; a local Java 21 is
+too old.
 
 ```sh
 mkdir jar && cd jar
-curl -o server.jar <server url from the version manifest>
-docker run --rm -u $(id -u):$(id -g) -v "$PWD":/work -w /work eclipse-temurin:25 \
-  java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports
+curl -o server.jar <server url>
+sha1sum server.jar   # compare with downloads.server.sha1
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/work -w /work --entrypoint java \
+  itzg/minecraft-server:java25 -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --reports
 unzip -o server.jar 'META-INF/versions/*'
-unzip -o META-INF/versions/*/server-*.jar assets/minecraft/lang/en_us.json
-cargo run -p mcbridge-gendata -- java generated/reports <path to crates/java> assets/minecraft/lang/en_us.json
-cargo fmt -p mcbridge-java   # normalizes the generated src/packet_ids.rs
+unzip -o META-INF/versions/*/server-*.jar assets/minecraft/lang/en_us.json version.json
+cargo run -p mcbridge-gendata -- java generated/reports version.json \
+  assets/minecraft/lang/en_us.json <path to crates/java>
+rustfmt --edition 2024 <path to crates/java>/src/packet_ids.rs <path to crates/java>/src/supported.rs
 ```
+
+A new version also needs: its data directory committed, the version name in the tests that list the
+supported versions (`src/version.rs`), and a check of the packet layouts the observer decodes (see
+the live tests in `src/live_tests.rs`), since only ids and registries are data-driven.
