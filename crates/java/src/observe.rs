@@ -67,6 +67,10 @@ pub struct Learned {
 struct State {
     dimension_types: Vec<DimensionType>,
     chat_types: Vec<String>,
+    /// `minecraft:world_clock` registry names in id order.
+    world_clocks: Vec<String>,
+    /// Java id of the current dimension (`minecraft:overworld`).
+    dimension_name: Option<String>,
     dimension: Option<Dimension>,
     dimension_type: Option<DimensionType>,
     own_entity: Option<i32>,
@@ -240,7 +244,10 @@ impl Observer {
                 let mut r = Reader::with_version(p, v);
                 r.varint()?;
                 let name = r.identifier()?;
-                if name != RegistryData::DIMENSION_TYPE && name != RegistryData::CHAT_TYPE {
+                if name != RegistryData::DIMENSION_TYPE
+                    && name != RegistryData::CHAT_TYPE
+                    && name != RegistryData::WORLD_CLOCK
+                {
                     return Ok(());
                 }
                 let reg = RegistryData::decode_for(v, p)?;
@@ -251,6 +258,8 @@ impl Observer {
                         log::warn!("dimension types without height data: {unknown:?}");
                     }
                     st.dimension_types = types;
+                } else if name == RegistryData::WORLD_CLOCK {
+                    st.world_clocks = reg.names().into_iter().map(String::from).collect();
                 } else {
                     st.chat_types = reg.names().into_iter().map(String::from).collect();
                 }
@@ -283,6 +292,7 @@ impl Observer {
                 });
             changed = login || st.dimension.as_ref() != Some(&dimension);
             st.dimension = Some(dimension.clone());
+            st.dimension_name = Some(spawn.dimension_name.clone());
             st.dimension_type = Some(dt);
             st.last_block = None;
         }
@@ -370,12 +380,26 @@ impl Observer {
             }
             cb::SET_TIME => {
                 let t = play::SetTime::decode_for(v, p)?;
-                // The first clock is the current dimension's day clock (the server sends the
-                // clocks of the player's level; the overworld sends exactly one).
-                let Some(clock) = t.clocks.first() else {
-                    return Ok(());
+                // The server sends every world clock. The day clock of the player's
+                // dimension is the one named like the dimension, else the overworld's (the
+                // nether has none of its own); without the registry, the first.
+                let time = {
+                    let st = lock(&self.state);
+                    let named = |name: &str| {
+                        let id = st.world_clocks.iter().position(|c| c == name)?;
+                        t.clocks.iter().find(|c| c.clock_id as usize == id)
+                    };
+                    let clock = st
+                        .dimension_name
+                        .as_deref()
+                        .and_then(named)
+                        .or_else(|| named("minecraft:overworld"))
+                        .or(t.clocks.first());
+                    match clock {
+                        Some(c) => c.time,
+                        None => return Ok(()),
+                    }
                 };
-                let time = clock.time;
                 let jumped = {
                     let mut st = lock(&self.state);
                     let jumped = match st.day_time {
@@ -1226,6 +1250,27 @@ mod tests {
         t.cb(time(13000));
         assert_eq!(t.new_events(), vec![Event::TimeChanged { time: 13000 }]);
         assert_eq!(t.snap.get().world_time, Some(13000));
+
+        // With the clock registry known, the clock of the player's dimension is the one that
+        // counts, wherever it is in the packet (`time set` moves only that one; the others
+        // keep following the world age).
+        t.config(registry(
+            RegistryData::WORLD_CLOCK,
+            &["minecraft:overworld", "minecraft:the_end"],
+        ));
+        let clock = |clock_id, time| ClockState {
+            clock_id,
+            time,
+            fraction: 0.0,
+            rate: 1.0,
+        };
+        t.cb(SetTime {
+            world_age: 5000,
+            clocks: vec![clock(1, 5000), clock(0, 13010)],
+        }
+        .encode());
+        assert_eq!(t.snap.get().world_time, Some(13010));
+        assert!(t.new_events().is_empty());
 
         t.cb(SetTitleText(text("Welcome")).encode());
         t.cb(SetActionBarText(text("bar")).encode());

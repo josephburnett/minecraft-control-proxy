@@ -107,6 +107,7 @@ impl DimensionType {
 impl RegistryData {
     pub const DIMENSION_TYPE: &'static str = "minecraft:dimension_type";
     pub const CHAT_TYPE: &'static str = "minecraft:chat_type";
+    pub const WORLD_CLOCK: &'static str = "minecraft:world_clock";
     pub const BIOME: &'static str = "minecraft:worldgen/biome";
 
     /// Entry names in id order.
