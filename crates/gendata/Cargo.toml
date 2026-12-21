@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Generates the bundled block, registry, packet-id and translation data files from Mojang's published data"
+description = "Generates the Java crate's bundled block, registry, packet-id and translation data from Mojang's published data"
 publish = false
 
 [[bin]]

@@ -1,7 +1,6 @@
-//! Regenerates the data files bundled into the `bedrock` and `java` crates.
+//! Regenerates the data files bundled into the `java` crate.
 //!
 //! ```text
-//! gendata bedrock <mojang-blocks.json> <tag> <out blocks.json>
 //! gendata java <generated/reports dir> <version.json> <en_us.json> <java crate dir>
 //! gendata add-version <Java release, e.g. 26.5>
 //! ```
@@ -10,18 +9,18 @@
 //! crate's `src/packet_ids.rs` (internal packet ids) and `src/supported.rs` (the version table)
 //! from every `data/*/packets.txt`, so adding a version is one run plus a commit.
 //!
-//! See `crates/bedrock/data/README.md` and `crates/java/data/README.md` for where the inputs come
-//! from. `add-version` does the whole recipe of `crates/java/data/README.md` for one release
-//! (download, data generator in Docker, `java`, rustfmt, provenance) and reports how its packets
-//! differ from the newest version bundled before it ([`add_version`]). Every check that the former Python generators made is kept: the Java block-state ordering
-//! is verified against the report's explicit `states` array, registry and packet ids must be dense,
-//! and unknown Bedrock property types are rejected.
+//! See `crates/java/data/README.md` for where the inputs come from. `add-version` does the whole
+//! recipe of that README for one release (download, data generator in Docker, `java`, rustfmt,
+//! provenance) and reports how its packets differ from the newest version bundled before it
+//! ([`add_version`]). Every check that the former Python generators made is kept: the block-state
+//! ordering is verified against the report's explicit `states` array, and registry and packet ids
+//! must be dense.
 
 mod add_version;
 mod zip;
 
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::process::exit;
@@ -43,9 +42,6 @@ fn write(path: &Path, content: &str) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("bedrock") if args.len() == 4 => {
-            bedrock(Path::new(&args[1]), &args[2], Path::new(&args[3]))
-        }
         Some("java") if args.len() == 5 => java(
             Path::new(&args[1]),
             Path::new(&args[2]),
@@ -55,94 +51,9 @@ fn main() {
         .print(),
         Some("add-version") if args.len() == 2 => add_version::run(&args[1]),
         _ => fail(
-            "usage: gendata bedrock <mojang-blocks.json> <tag> <out>\n       gendata java <reports dir> <version.json> <en_us.json> <crate dir>\n       gendata add-version <Java release>",
+            "usage: gendata java <reports dir> <version.json> <en_us.json> <crate dir>\n       gendata add-version <Java release>",
         ),
     }
-}
-
-// --- Bedrock -----------------------------------------------------------------------------------
-
-/// Compact vanilla block-state list from Mojang's `mojang-blocks.json`.
-///
-/// Output: `{"source": ..., "properties": {"<prop>": [type, [values...]]}, "blocks": [[name, [props]]]}`
-/// with one property and one block per line for readable diffs.
-fn bedrock(src: &Path, tag: &str, out: &Path) {
-    let d = read_json(src);
-    let mut props: BTreeMap<String, (String, Vec<Value>)> = BTreeMap::new();
-    for p in d["block_properties"]
-        .as_array()
-        .unwrap_or_else(|| fail("missing block_properties"))
-    {
-        let name = p["name"]
-            .as_str()
-            .unwrap_or_else(|| fail("property without name"));
-        let t = p["type"].as_str().unwrap_or_default();
-        if !matches!(t, "bool" | "int" | "string") {
-            fail(format!("unknown property type {t} for {name}"));
-        }
-        let values = p["values"]
-            .as_array()
-            .unwrap_or_else(|| fail(format!("{name}: no values")))
-            .iter()
-            .map(|v| v["value"].clone())
-            .collect();
-        props.insert(name.to_string(), (t.to_string(), values));
-    }
-    let mut items: Vec<&Value> = d["data_items"]
-        .as_array()
-        .unwrap_or_else(|| fail("missing data_items"))
-        .iter()
-        .collect();
-    items.sort_by_key(|it| it["name"].as_str().unwrap_or_default().to_string());
-    let mut used = BTreeSet::new();
-    let mut blocks = Vec::new();
-    for it in items {
-        let name = it["name"]
-            .as_str()
-            .unwrap_or_else(|| fail("block without name"));
-        let names: Vec<String> = it["properties"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .map(|p| p["name"].as_str().unwrap_or_default().to_string())
-                    .collect()
-            })
-            .unwrap_or_default();
-        for n in &names {
-            if !props.contains_key(n) {
-                fail(format!("{name}: undefined property {n}"));
-            }
-            used.insert(n.clone());
-        }
-        blocks.push(Value::Array(vec![
-            Value::String(name.to_string()),
-            Value::Array(names.into_iter().map(Value::String).collect()),
-        ]));
-    }
-    let mut s = String::new();
-    let source =
-        format!("Mojang/bedrock-samples {tag} metadata/vanilladata_modules/mojang-blocks.json");
-    s.push_str(&format!(
-        "{{\"source\":{},\n\"properties\":{{\n",
-        Value::String(source)
-    ));
-    let prop_lines: Vec<String> = used
-        .iter()
-        .map(|k| {
-            let (t, values) = &props[k];
-            format!(
-                "{}:{}",
-                Value::String(k.clone()),
-                Value::Array(vec![Value::String(t.clone()), Value::Array(values.clone())])
-            )
-        })
-        .collect();
-    s.push_str(&prop_lines.join(",\n"));
-    s.push_str("},\n\"blocks\":[\n");
-    let block_lines: Vec<String> = blocks.iter().map(Value::to_string).collect();
-    s.push_str(&block_lines.join(",\n"));
-    s.push_str("]}\n");
-    write(out, &s);
 }
 
 // --- Java --------------------------------------------------------------------------------------
