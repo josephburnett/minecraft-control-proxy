@@ -51,7 +51,7 @@ async fn online_upstream() {
         .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../.auth").to_owned());
     let account = auth::java::Account::login(&auth::CacheDir(auth_dir.into()), None)
         .await
-        .expect("cached Java sign-in (run `mcbridge auth java` first)");
+        .expect("cached sign-in (run `mcbridge auth` first)");
     let name = account.profile().name.clone();
     let id = account.profile().id.clone();
 

@@ -343,7 +343,7 @@ mod tests {
                 "duplicate proxy name",
             ),
             (
-                r#"{"proxies": [{"name": "a", "upstream": {"realm_invite": "x"}}]}"#,
+                r#"{"proxies": [{"name": "a", "upstream": {"host": "x"}}]}"#,
                 "unknown field",
             ),
             (

@@ -103,7 +103,7 @@ use std::net::SocketAddr;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpstreamConfig {
-    /// Java Realm by numeric id (listed with `mcbridge realms java`).
+    /// Realm by numeric id (listed with `mcbridge realms`).
     Realm(i64),
     /// `host:port` or `host` (port 25565).
     Address(String),

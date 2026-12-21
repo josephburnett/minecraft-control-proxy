@@ -283,7 +283,7 @@ impl Proxy {
             match &self.account {
                 Some(a) => Identity::Account(a.clone()),
                 None => {
-                    let msg = "mcbridge has no Java account signed in (run `mcbridge auth java`)";
+                    let msg = "mcbridge has no account signed in (run `mcbridge auth`)";
                     return Err(refuse(&mut client.leg, msg).await);
                 }
             }
@@ -350,7 +350,7 @@ impl Proxy {
                     return Ok(addr);
                 }
                 let acct = self.account.as_ref().ok_or_else(|| {
-                    Error::Unsupported("a Java account is required to join a Realm".into())
+                    Error::Unsupported("a signed-in account is required to join a Realm".into())
                 })?;
                 let u = acct
                     .realm_address(*id)
