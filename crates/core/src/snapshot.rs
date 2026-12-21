@@ -26,6 +26,11 @@ pub struct Snapshot {
     /// is relayed but not observed, and tools that act refuse with this text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsupported_version: Option<String>,
+    /// Watched packets of this session that the proxy could not decode, by packet name with a
+    /// count: the game still works, but what those packets carry is missing from the tools.
+    /// The log has each one's bytes.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub undecoded: std::collections::BTreeMap<String, u64>,
 }
 
 impl Snapshot {
@@ -48,6 +53,7 @@ impl Snapshot {
             inventory: Vec::new(),
             held_slot: None,
             unsupported_version: None,
+            undecoded: std::collections::BTreeMap::new(),
         }
     }
 }

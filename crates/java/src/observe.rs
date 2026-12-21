@@ -3,8 +3,9 @@
 //! The relay calls [`Observer::watches`] (a match on state, direction and internal id, nothing
 //! else) for every packet and hands only watched ones to [`Observer::observe`] with the
 //! session's [`Version`], after the original bytes were forwarded. Packets are decoded with that
-//! version's wire ids and registries, and text is rendered with its translations. Decoding happens outside every lock; decode errors are logged at
-//! debug level and counted ([`Observer::decode_errors`]), never propagated.
+//! version's wire ids and registries, and text is rendered with its translations. Decoding happens outside every lock; decode errors are counted
+//! ([`Observer::decode_errors`]), tallied by packet in the snapshot and logged with the packet's
+//! bytes, never propagated.
 //!
 //! Conventions:
 //! - Player and entity ids are hyphenated UUID strings / wire entity ids.
@@ -98,6 +99,11 @@ pub struct Observer {
     quiet: crate::quiet::Quiet,
     decode_errors: AtomicU64,
 }
+
+/// How many failures of one packet are logged with their bytes per session.
+const LOGGED_PER_PACKET: u64 = 3;
+/// Most bytes of a failed packet written to the log.
+const LOGGED_BYTES: usize = 8192;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -228,13 +234,43 @@ impl Observer {
             _ => Ok(()),
         };
         if let Err(e) = result {
-            self.decode_errors.fetch_add(1, Ordering::Relaxed);
             let name = crate::packets::internal_name(Space::new(phase, dir), id).unwrap_or("?");
-            log::debug!(
-                "observe {} {dir:?} {phase:?} packet {wire:#04x} ({name}): {e}",
-                v.name()
+            self.undecoded(
+                v,
+                name,
+                &format!("{dir:?} {phase:?} {wire:#04x}: {e}"),
+                packet,
             );
         }
+    }
+
+    /// Count a watched packet that did not decode (wholly or in part) and keep the evidence:
+    /// the session's tally goes to the snapshot (`status` shows it), and the first few of each
+    /// packet are logged with their bytes, which is what a fix and its regression test need.
+    /// A protocol the proxy has no exact data for shows up here first.
+    fn undecoded(&self, v: &'static Version, name: &str, what: &str, packet: &[u8]) {
+        self.decode_errors.fetch_add(1, Ordering::Relaxed);
+        let seen = self.snapshot.update(|s| {
+            let n = s.undecoded.entry(name.to_string()).or_insert(0);
+            *n += 1;
+            *n
+        });
+        if seen > LOGGED_PER_PACKET {
+            log::debug!("observe {} {name}: {what}", v.name());
+            return;
+        }
+        let shown = &packet[..packet.len().min(LOGGED_BYTES)];
+        let hex: String = shown.iter().map(|b| format!("{b:02x}")).collect();
+        log::warn!(
+            "could not decode {name} (Minecraft {}, {what}); {} bytes{}: {hex}",
+            v.name(),
+            packet.len(),
+            if shown.len() < packet.len() {
+                format!(", first {}", shown.len())
+            } else {
+                String::new()
+            }
+        );
     }
 
     fn push(&self, e: Event) {
@@ -826,11 +862,12 @@ impl Observer {
             Err(e) => {
                 // Unknown item component: keep the slots that decoded.
                 let (window, _, prefix) = play::ContainerSetContent::decode_prefix_for(v, p)?;
-                log::debug!(
-                    "inventory partially decoded ({} slots): {e}",
-                    prefix.slots.len()
+                self.undecoded(
+                    v,
+                    "container_set_content",
+                    &format!("kept the first {} slots: {e}", prefix.slots.len()),
+                    p,
                 );
-                self.decode_errors.fetch_add(1, Ordering::Relaxed);
                 (window, prefix.slots)
             }
         };
@@ -1722,6 +1759,11 @@ mod tests {
         let before = t.obs.decode_errors();
         t.cb(w.into_inner());
         assert_eq!(t.obs.decode_errors(), before + 1);
+        assert_eq!(
+            t.snap.get().undecoded.get("container_set_content"),
+            Some(&1),
+            "status names the packet that did not decode"
+        );
         assert_eq!(
             t.snap.get().inventory,
             vec![ItemStack {

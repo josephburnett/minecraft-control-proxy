@@ -251,16 +251,20 @@ impl Proxy {
         self.actions.detach();
         self.observer.reset();
         self.world.clear();
+        let undecoded = self.snapshot.get().undecoded;
         self.snapshot.reset_session(Status::Disconnected);
         self.events.push(Event::Status {
             status: Status::Disconnected,
             detail: Some(detail),
         });
-        log::info!(
-            "{}: observation decode errors so far: {}",
-            self.config.name,
-            self.observer.decode_errors()
-        );
+        if undecoded.is_empty() {
+            log::info!("{}: every watched packet decoded", self.config.name);
+        } else {
+            log::warn!(
+                "{}: packets this session that did not decode: {undecoded:?}",
+                self.config.name
+            );
+        }
         self.busy.store(false, Ordering::Release);
     }
 
