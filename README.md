@@ -52,7 +52,8 @@ cargo build --release
    directory and run the `status` tool. Several sessions can attach at once; they all act as the same
    player.
 
-The Makefile also has `make build`, `make test`, `make lint` and `make clean`.
+The Makefile also has `make build`, `make test`, `make lint`, `make clean` and `make add-version V=<release>`
+(bundles a new Java release's data; see `crates/java/data/README.md`).
 
 Connect the game:
 

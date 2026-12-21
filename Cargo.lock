@@ -1144,7 +1144,11 @@ dependencies = [
 name = "mcbridge-gendata"
 version = "0.1.0"
 dependencies = [
+ "flate2",
+ "mcbridge-http",
  "serde_json",
+ "sha1 0.11.0",
+ "tokio",
 ]
 
 [[package]]

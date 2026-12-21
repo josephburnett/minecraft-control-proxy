@@ -86,6 +86,8 @@ pub struct Request {
     pub body: Vec<u8>,
     /// Overrides the client's timeout for this request (connect + send + receive, per hop).
     pub timeout: Option<Duration>,
+    /// Overrides the largest accepted response body (default 64 MiB), e.g. for a download.
+    pub max_body: Option<usize>,
 }
 
 impl Request {
@@ -126,6 +128,10 @@ impl Request {
     }
     pub fn timeout(mut self, timeout: Duration) -> Request {
         self.timeout = Some(timeout);
+        self
+    }
+    pub fn max_body(mut self, bytes: usize) -> Request {
+        self.max_body = Some(bytes);
         self
     }
     /// First value of a request header, matched case-insensitively.
@@ -476,7 +482,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     let head_only = req.method.eq_ignore_ascii_case("HEAD");
     let mut reader = BufReader::new(stream);
     loop {
-        let resp = read_response(&mut reader, head_only).await?;
+        let resp = read_response(&mut reader, head_only, req.max_body.unwrap_or(MAX_BODY)).await?;
         // Interim responses (100 Continue and friends) are followed by the real one.
         if (100..200).contains(&resp.status) && resp.status != 101 {
             continue;
@@ -571,11 +577,11 @@ impl<S: AsyncRead + Unpin> BufReader<S> {
         Ok(())
     }
 
-    async fn read_to_close(&mut self, out: &mut Vec<u8>) -> Result<(), Error> {
+    async fn read_to_close(&mut self, out: &mut Vec<u8>, max_body: usize) -> Result<(), Error> {
         loop {
             out.extend_from_slice(self.available());
             self.pos = self.buf.len();
-            if out.len() > MAX_BODY {
+            if out.len() > max_body {
                 return Err(Error::Protocol("response body too large".into()));
             }
             if !self.fill().await? {
@@ -588,6 +594,7 @@ impl<S: AsyncRead + Unpin> BufReader<S> {
 async fn read_response<S: AsyncRead + Unpin>(
     r: &mut BufReader<S>,
     head_only: bool,
+    max_body: usize,
 ) -> Result<Response, Error> {
     let status_line = r.line(MAX_HEAD).await?;
     let mut parts = status_line.splitn(3, ' ');
@@ -626,19 +633,19 @@ async fn read_response<S: AsyncRead + Unpin>(
             .map(|v| v.to_ascii_lowercase().contains("chunked"))
             .unwrap_or(false);
         if chunked {
-            read_chunked(r, &mut body).await?;
+            read_chunked(r, &mut body, max_body).await?;
         } else if let Some(len) = first("content-length") {
             let len: usize = len
                 .trim()
                 .parse()
                 .map_err(|_| Error::Protocol(format!("bad content-length {len:?}")))?;
-            if len > MAX_BODY {
+            if len > max_body {
                 return Err(Error::Protocol("response body too large".into()));
             }
             body.reserve(len);
             r.exact(len, &mut body).await?;
         } else {
-            r.read_to_close(&mut body).await?;
+            r.read_to_close(&mut body, max_body).await?;
         }
     }
     Ok(Response {
@@ -651,6 +658,7 @@ async fn read_response<S: AsyncRead + Unpin>(
 async fn read_chunked<S: AsyncRead + Unpin>(
     r: &mut BufReader<S>,
     body: &mut Vec<u8>,
+    max_body: usize,
 ) -> Result<(), Error> {
     loop {
         let line = r.line(4096).await?;
@@ -665,7 +673,7 @@ async fn read_chunked<S: AsyncRead + Unpin>(
                 }
             }
         }
-        if body.len() + size > MAX_BODY {
+        if body.len() + size > max_body {
             return Err(Error::Protocol("response body too large".into()));
         }
         r.exact(size, body).await?;

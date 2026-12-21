@@ -606,7 +606,7 @@ mod tests {
         let resp = StatusResponse::decode(&leg.recv("status").await.unwrap()).unwrap();
         let status = resp.status().unwrap();
         assert_eq!(status.version.protocol, 9999);
-        assert_eq!(status.version.name, "26.3 and 26.4.1");
+        assert_eq!(status.version.name, crate::version::supported_names());
     }
 
     /// Full session: online-mode client leg (stubbed session server), offline upstream with

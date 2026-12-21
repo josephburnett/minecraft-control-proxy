@@ -10,10 +10,10 @@ SOURCES := $(shell find crates -name '*.rs' -o -name Cargo.toml -o -path '*/data
 EDITIONS = $(shell grep -o '"edition"[^,}]*' $(CONFIG) | grep -o 'java\|bedrock' | sort -u)
 
 .DEFAULT_GOAL := help
-.PHONY: help run build auth test lint clean
+.PHONY: help run build auth test lint clean add-version
 
 help: ## Show this list
-	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-10s %s\n", $$1, $$2}'
+	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
 
 run: build auth ## Build, sign in if needed, then run the proxy in this terminal (Ctrl-C to stop)
 	$(BIN) serve --config $(CONFIG)
@@ -40,3 +40,7 @@ lint: ## Clippy with warnings as errors, and a format check
 
 clean: ## Remove build output
 	$(CARGO) clean
+
+add-version: ## Bundle a Java release (V=26.5): download, generate its data, report packet changes
+	@test -n "$(V)" || { echo "usage: make add-version V=<Java release, e.g. 26.5>"; exit 1; }
+	$(CARGO) run -q --release -p mcbridge-gendata -- add-version $(V)

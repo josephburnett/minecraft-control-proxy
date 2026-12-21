@@ -3,6 +3,7 @@
 //! ```text
 //! gendata bedrock <mojang-blocks.json> <tag> <out blocks.json>
 //! gendata java <generated/reports dir> <version.json> <en_us.json> <java crate dir>
+//! gendata add-version <Java release, e.g. 26.5>
 //! ```
 //!
 //! `java` writes one version's data to `<crate>/data/<version>/` and then regenerates the
@@ -10,9 +11,14 @@
 //! from every `data/*/packets.txt`, so adding a version is one run plus a commit.
 //!
 //! See `crates/bedrock/data/README.md` and `crates/java/data/README.md` for where the inputs come
-//! from. Every check that the former Python generators made is kept: the Java block-state ordering
+//! from. `add-version` does the whole recipe of `crates/java/data/README.md` for one release
+//! (download, data generator in Docker, `java`, rustfmt, provenance) and reports how its packets
+//! differ from the newest version bundled before it ([`add_version`]). Every check that the former Python generators made is kept: the Java block-state ordering
 //! is verified against the report's explicit `states` array, registry and packet ids must be dense,
 //! and unknown Bedrock property types are rejected.
+
+mod add_version;
+mod zip;
 
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,9 +51,11 @@ fn main() {
             Path::new(&args[2]),
             Path::new(&args[3]),
             Path::new(&args[4]),
-        ),
+        )
+        .print(),
+        Some("add-version") if args.len() == 2 => add_version::run(&args[1]),
         _ => fail(
-            "usage: gendata bedrock <mojang-blocks.json> <tag> <out>\n       gendata java <reports dir> <version.json> <en_us.json> <crate dir>",
+            "usage: gendata bedrock <mojang-blocks.json> <tag> <out>\n       gendata java <reports dir> <version.json> <en_us.json> <crate dir>\n       gendata add-version <Java release>",
         ),
     }
 }
@@ -139,7 +147,38 @@ fn bedrock(src: &Path, tag: &str, out: &Path) {
 
 // --- Java --------------------------------------------------------------------------------------
 
-fn java(reports: &Path, version_json: &Path, lang: &Path, crate_dir: &Path) {
+/// What [`java`] generated for one version.
+pub struct Summary {
+    pub name: String,
+    pub protocol: i64,
+    pub blocks: usize,
+    pub states: i64,
+    pub items: usize,
+    pub entity_types: usize,
+    pub data_components: usize,
+    pub packets: usize,
+    pub lang: usize,
+}
+
+impl Summary {
+    fn print(&self) {
+        println!(
+            "{} (protocol {}): blocks={} states={} items={} entity_types={} data_components={} \
+             packets={} lang={}",
+            self.name,
+            self.protocol,
+            self.blocks,
+            self.states,
+            self.items,
+            self.entity_types,
+            self.data_components,
+            self.packets,
+            self.lang
+        );
+    }
+}
+
+fn java(reports: &Path, version_json: &Path, lang: &Path, crate_dir: &Path) -> Summary {
     let version = read_json(version_json);
     let name = version["id"]
         .as_str()
@@ -171,11 +210,18 @@ fn java(reports: &Path, version_json: &Path, lang: &Path, crate_dir: &Path) {
         &data.join("packets.txt"),
     );
     let nlang = gen_lang(lang, &data.join("lang_en_us.txt"));
-    println!(
-        "{name} (protocol {protocol}): blocks={nblocks} states={nstates} items={nitems} \
-         entity_types={nentities} data_components={ncomponents} packets={npackets} lang={nlang}"
-    );
     gen_index(crate_dir);
+    Summary {
+        name: name.to_string(),
+        protocol,
+        blocks: nblocks,
+        states: nstates,
+        items: nitems,
+        entity_types: nentities,
+        data_components: ncomponents,
+        packets: npackets,
+        lang: nlang,
+    }
 }
 
 fn props_of(v: &Value) -> BTreeMap<String, String> {

@@ -157,6 +157,10 @@ pub fn latest() -> &'static Version {
 /// `26.3 and 26.4.1` (or `a, b and c`).
 pub fn supported_names() -> String {
     let names: Vec<&str> = ALL.iter().map(|v| v.name()).collect();
+    join_names(&names)
+}
+
+fn join_names(names: &[&str]) -> String {
     match names.split_last() {
         Some((last, [])) => (*last).to_owned(),
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
@@ -359,11 +363,20 @@ mod tests {
     fn selection_and_refusal_message() {
         assert_eq!(by_protocol(777).map(Version::name), Some("26.3"));
         assert!(by_protocol(778).is_none());
-        assert_eq!(supported_names(), "26.3 and 26.4.1");
+        assert_eq!(join_names(&["26.3"]), "26.3");
+        assert_eq!(join_names(&["26.3", "26.4.1"]), "26.3 and 26.4.1");
+        assert_eq!(join_names(&["a", "b", "c"]), "a, b and c");
+        // Holds for any set of bundled versions, so adding one does not break it.
+        assert!(supported_names().starts_with("26.3"));
+        assert!(supported_names().contains("26.4.1"));
         assert_eq!(
             unsupported_message(770),
-            "mcbridge supports Minecraft 26.3 and 26.4.1; this client uses protocol 770"
+            format!(
+                "mcbridge supports Minecraft {}; this client uses protocol 770",
+                supported_names()
+            )
         );
-        assert_eq!(latest().protocol(), 779);
+        assert_eq!(latest().protocol(), ALL[ALL.len() - 1].protocol());
+        assert!(latest().protocol() >= 779);
     }
 }

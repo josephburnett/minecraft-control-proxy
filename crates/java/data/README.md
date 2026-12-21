@@ -59,7 +59,24 @@ and packet ids are dense, and that no two versions share a protocol, and fails o
 
 ## Regenerating, or adding a version
 
-Get the server jar URL from the version's entry in
+One command does all of it (needs Docker and network access):
+
+```sh
+make add-version V=26.5
+```
+
+`gendata add-version` (`crates/gendata/src/add_version.rs`) looks the release up in
+`version_manifest_v2.json`, checks the version JSON's SHA-1 against the manifest, downloads the
+server jar into `target/mc-versions/<version>/` and checks its SHA-1 against the version JSON
+(a verified jar and its reports there are reused), runs the data generator below in Docker, reads
+`version.json` and `en_us.json` out of the inner jar, writes `<version>/`, regenerates and rustfmts
+`packet_ids.rs` and `supported.rs`, and adds the version's row and provenance to this file (an
+existing provenance section is left as written). It ends with a report of the packets added,
+removed and renamed per state and direction against the newest version bundled before, flagging
+those the proxy's code names (they need a code change). Running it for a bundled version
+reproduces the committed files byte for byte (checked for 26.3 and 26.4.1 on 2026-12-20).
+
+The manual recipe it automates: get the server jar URL from the version's entry in
 https://piston-meta.mojang.com/mc/game/version_manifest_v2.json (its `url` is a version JSON whose
 `downloads.server` has the jar's URL and SHA-1). The data generator needs Java 25; a local Java 21 is
 too old.
@@ -77,8 +94,8 @@ cargo run -p mcbridge-gendata -- java generated/reports version.json \
 rustfmt --edition 2024 <path to crates/java>/src/packet_ids.rs <path to crates/java>/src/supported.rs
 ```
 
-A new version also needs: its data directory committed, the version name in the tests that list the
-supported versions (`src/version.rs`), and a check of the packet layouts the observer decodes, since
+A new version also needs: its data directory committed, a code change for any packet the report
+flags, and a check of the packet layouts the observer decodes, since
 only ids and registries are data-driven. `live_observe_direct` in `src/live_tests.rs` logs a test bot
 straight into an offline server of that version (`MCBRIDGE_JAVA_PROTOCOL=<n>`), feeds every watched
 packet to the observer and lists the ones that fail to decode (`MCBRIDGE_JAVA_DUMP=<dir>` saves them).

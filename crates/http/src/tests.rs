@@ -384,3 +384,20 @@ async fn live_tls_example_com() {
         .unwrap();
     assert!(resp.text().contains("Example Domain"));
 }
+
+#[tokio::test]
+async fn max_body_per_request() {
+    let srv = TestServer::start().await;
+    srv.route("GET", "/big", Canned::new(200, vec![7u8; 100]));
+    let client = Client::new();
+    let resp = client
+        .send(Request::get(srv.url("/big")).max_body(100))
+        .await
+        .unwrap();
+    assert_eq!(resp.body.len(), 100);
+    let err = client
+        .send(Request::get(srv.url("/big")).max_body(99))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("too large"), "{err}");
+}
