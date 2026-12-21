@@ -101,19 +101,12 @@ where
 
 use std::net::SocketAddr;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UpstreamConfig {
-    /// Realm by numeric id (listed with `mcbridge realms`).
-    Realm(i64),
-    /// `host:port` or `host` (port 25565).
-    Address(String),
-}
-
 #[derive(Debug, Clone)]
 pub struct Config {
     pub name: String,
     pub listen: SocketAddr,
-    pub upstream: UpstreamConfig,
+    /// Server address: `host:port` or `host` (port 25565, DNS SRV followed).
+    pub upstream: String,
     /// Verify connecting clients through the session server.
     pub online_mode: bool,
     /// Profile UUIDs (dashless) allowed to use this proxy. Empty means any client.

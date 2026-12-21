@@ -12,7 +12,7 @@ use crate::observe::{Dir, Observer};
 use crate::relay::{self, PhaseCell};
 use crate::session::{self, ClientAuth, Identity, Leg, UpstreamTarget};
 use crate::testbot::Bot;
-use crate::{Config, Proxy, UpstreamConfig};
+use crate::{Config, Proxy};
 use mccore::{Backend, BlockPos, Event, EventLog, Snapshot, SnapshotStore, World};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -257,7 +257,7 @@ async fn live_chain_through_proxy() {
     let config = Config {
         name: "java-test".into(),
         listen: "127.0.0.1:0".parse().unwrap(),
-        upstream: UpstreamConfig::Address(addr.clone()),
+        upstream: addr.clone(),
         online_mode: false,
         allow_identities: vec![],
         offline: true,
@@ -364,7 +364,7 @@ async fn live_structures_through_proxy() {
     let config = Config {
         name: "java-test".into(),
         listen: "127.0.0.1:0".parse().unwrap(),
-        upstream: UpstreamConfig::Address(addr.clone()),
+        upstream: addr.clone(),
         online_mode: false,
         allow_identities: vec![],
         offline: true,

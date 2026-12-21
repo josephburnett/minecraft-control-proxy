@@ -9,7 +9,7 @@
 use crate::live_tests::{StderrLog, wait_for};
 use crate::session::{self, Leg};
 use crate::testbot::Bot;
-use crate::{Config, Proxy, UpstreamConfig};
+use crate::{Config, Proxy};
 use mccore::{Backend, Event};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -58,7 +58,7 @@ async fn online_upstream() {
     let config = Config {
         name: "java-online-test".into(),
         listen: "127.0.0.1:0".parse().unwrap(),
-        upstream: UpstreamConfig::Address(addr.clone()),
+        upstream: addr.clone(),
         online_mode: online_client,
         allow_identities: vec![],
         offline: false,

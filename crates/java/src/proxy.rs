@@ -20,7 +20,7 @@ use crate::session::{
     self, ClientAuth, HasJoinedFn, Identity, Leg, TcpLeg, UpstreamTarget, accept_client,
     dial_upstream, read_intention, refuse, select_version,
 };
-use crate::{Config, ServerStatus, UpstreamConfig};
+use crate::{Config, ServerStatus};
 use mccore::{
     Backend, BoxFuture, CommandResult, Error, Event, EventLog, Snapshot, SnapshotStore, Status,
     World,
@@ -34,9 +34,6 @@ use tokio::sync::mpsc;
 
 /// How long a mirrored upstream status is reused.
 const STATUS_CACHE: Duration = Duration::from_secs(5);
-/// How long a resolved Realm address is reused for status pings (game sessions always ask
-/// the Realms API, as the client does).
-const REALM_ADDRESS_CACHE: Duration = Duration::from_secs(300);
 /// Status fetches must not hold up the server list for long.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -52,7 +49,6 @@ pub struct Proxy {
     client_auth: ClientAuth,
     busy: AtomicBool,
     status_cache: tokio::sync::Mutex<Option<(Instant, String)>>,
-    realm_cache: Mutex<Option<(Instant, (String, u16))>>,
     /// Version of the active session (none while waiting or relaying opaquely).
     session_version: Mutex<Option<&'static crate::version::Version>>,
 }
@@ -94,12 +90,8 @@ impl Proxy {
             world.clone(),
             events.clone(),
         ));
-        let server = match &config.upstream {
-            UpstreamConfig::Address(a) => a.clone(),
-            UpstreamConfig::Realm(id) => format!("realm {id}"),
-        };
         snapshot.update(|s| {
-            s.server = Some(server);
+            s.server = Some(config.upstream.clone());
             s.status = Status::WaitingForClient;
         });
         events.push(Event::Status {
@@ -124,7 +116,6 @@ impl Proxy {
             client_auth,
             busy: AtomicBool::new(false),
             status_cache: tokio::sync::Mutex::new(None),
-            realm_cache: Mutex::new(None),
             session_version: Mutex::new(None),
         });
         let me = proxy.clone();
@@ -288,7 +279,7 @@ impl Proxy {
                 }
             }
         };
-        let (host, port) = match self.resolve_upstream(true).await {
+        let (host, port) = match resolve::resolve_address(&self.config.upstream).await {
             Ok(a) => a,
             Err(e) => {
                 let msg = format!("mcbridge could not resolve the upstream server: {e}");
@@ -332,36 +323,6 @@ impl Proxy {
             self.actions.attach(tx, phase.clone());
         }
         Ok(relay::run(client.leg, ready.leg, rx, self.observer.clone(), phase).await)
-    }
-
-    /// Host and port to connect to. `for_session` always asks the Realms API for Realms.
-    async fn resolve_upstream(&self, for_session: bool) -> Result<(String, u16), Error> {
-        match &self.config.upstream {
-            UpstreamConfig::Address(a) => resolve::resolve_address(a).await,
-            UpstreamConfig::Realm(id) => {
-                if !for_session
-                    && let Some((at, addr)) = self
-                        .realm_cache
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone()
-                    && at.elapsed() < REALM_ADDRESS_CACHE
-                {
-                    return Ok(addr);
-                }
-                let acct = self.account.as_ref().ok_or_else(|| {
-                    Error::Unsupported("a signed-in account is required to join a Realm".into())
-                })?;
-                let u = acct
-                    .realm_address(*id)
-                    .await
-                    .map_err(|e| Error::Io(format!("Realm {id}: {e}")))?;
-                let addr = (u.host, u.port);
-                *self.realm_cache.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some((Instant::now(), addr.clone()));
-                Ok(addr)
-            }
-        }
     }
 
     /// Answer a server list ping with the upstream's status.
@@ -413,7 +374,7 @@ impl Proxy {
     }
 
     async fn fetch_upstream_status(&self, protocol: i32) -> Result<String, Error> {
-        let (host, port) = self.resolve_upstream(false).await?;
+        let (host, port) = resolve::resolve_address(&self.config.upstream).await?;
         let stream = connect(&host, port, STATUS_TIMEOUT).await?;
         let mut leg = Leg::tcp(stream, format!("server {host}:{port}"));
         let fut = async {
@@ -531,7 +492,7 @@ mod tests {
         Config {
             name: "test".into(),
             listen: "127.0.0.1:0".parse().unwrap(),
-            upstream: UpstreamConfig::Address(upstream.to_string()),
+            upstream: upstream.to_string(),
             online_mode,
             allow_identities: vec![],
             offline: true,

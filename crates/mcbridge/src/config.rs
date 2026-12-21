@@ -9,7 +9,7 @@
 //!     { "name": "main", "listen": "127.0.0.1:25565",
 //!       "upstream": { "address": "play.example.net:25565" }, "online_mode": true },
 //!     { "name": "kid", "listen": "127.0.0.1:25566",
-//!       "upstream": { "realm_id": 1234567 }, "account": "kid" }
+//!       "upstream": { "address": "play.example.net" }, "account": "kid" }
 //!   ]
 //! }
 //! ```
@@ -20,7 +20,6 @@
 //! `structure_save` / `structure_paste` (created when the first is saved). A proxy entry may still
 //! carry `"edition": "java"` from older configs; it is accepted and ignored.
 
-use java::UpstreamConfig;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -63,17 +62,15 @@ struct RawProxy {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawUpstream {
-    #[serde(default)]
-    realm_id: Option<i64>,
-    #[serde(default)]
-    address: Option<String>,
+    address: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyConfig {
     pub name: String,
     pub listen: SocketAddr,
-    pub upstream: UpstreamConfig,
+    /// Server address, `host[:port]`.
+    pub upstream: String,
     pub allow_identities: Vec<String>,
     /// Verify connecting clients through the session server.
     pub online_mode: bool,
@@ -177,26 +174,10 @@ impl Config {
                     "listen address {listen} is used by another proxy"
                 )));
             }
-            let upstream = match p.upstream {
-                RawUpstream {
-                    realm_id: Some(id),
-                    address: None,
-                } => UpstreamConfig::Realm(id),
-                RawUpstream {
-                    realm_id: None,
-                    address: Some(a),
-                } => {
-                    if a.trim().is_empty() {
-                        return Err(ctx("upstream address must not be empty".into()));
-                    }
-                    UpstreamConfig::Address(a.trim().to_string())
-                }
-                _ => {
-                    return Err(ctx(
-                        "upstream needs exactly one of realm_id or address".into()
-                    ));
-                }
-            };
+            let upstream = p.upstream.address.trim().to_string();
+            if upstream.is_empty() {
+                return Err(ctx("upstream address must not be empty".into()));
+            }
             let allow_identities: Vec<String> = p
                 .allow_identities
                 .iter()
@@ -281,7 +262,7 @@ mod tests {
                 { "name": "main", "listen": "127.0.0.1:25565",
                   "upstream": { "address": "play.example.net:25565" }, "online_mode": true },
                 { "name": "kid", "listen": "127.0.0.1:25566",
-                  "upstream": { "realm_id": 1234567 }, "account": "kid" }
+                  "upstream": { "address": "play.example.net" }, "account": "kid" }
               ]
             }"#,
         )
@@ -292,11 +273,8 @@ mod tests {
         assert_eq!(c.proxies.len(), 2);
         assert!(c.proxies[0].online_mode);
         let j = c.proxies[0].java();
-        assert_eq!(
-            j.upstream,
-            UpstreamConfig::Address("play.example.net:25565".into())
-        );
-        assert_eq!(c.proxies[1].upstream, UpstreamConfig::Realm(1234567));
+        assert_eq!(j.upstream, "play.example.net:25565");
+        assert_eq!(c.proxies[1].upstream, "play.example.net");
         assert_eq!(c.proxies[1].account.as_deref(), Some("kid"));
     }
 
@@ -304,7 +282,7 @@ mod tests {
     fn defaults() {
         let c = parse(
             r#"{"proxies": [
-                {"name": "j", "upstream": {"realm_id": 42}, "offline": true}
+                {"name": "j", "upstream": {"address": " play.example.net "}, "offline": true}
             ]}"#,
         )
         .unwrap();
@@ -312,7 +290,7 @@ mod tests {
             c.proxies[0].listen,
             "127.0.0.1:25565".parse::<SocketAddr>().unwrap()
         );
-        assert_eq!(c.proxies[0].java().upstream, UpstreamConfig::Realm(42));
+        assert_eq!(c.proxies[0].java().upstream, "play.example.net");
         assert!(c.proxies[0].offline);
         assert!(!c.proxies[0].online_mode);
         assert!(c.proxies[0].account.is_none());
@@ -324,7 +302,7 @@ mod tests {
             r#"{"proxies": [{"name": "j", "edition": "java", "upstream": {"address": "x"}}]}"#,
         )
         .unwrap();
-        assert_eq!(c.proxies[0].upstream, UpstreamConfig::Address("x".into()));
+        assert_eq!(c.proxies[0].upstream, "x");
         let e = parse(
             r#"{"proxies": [{"name": "b", "edition": "bedrock", "upstream": {"address": "x"}}]}"#,
         )
@@ -348,11 +326,11 @@ mod tests {
             ),
             (
                 r#"{"proxies": [{"name": "a", "upstream": {}}]}"#,
-                "exactly one",
+                "missing field `address`",
             ),
             (
-                r#"{"proxies": [{"name": "a", "upstream": {"address": "x", "realm_id": 1}}]}"#,
-                "exactly one",
+                r#"{"proxies": [{"name": "a", "upstream": {"realm_id": 1}}]}"#,
+                "unknown field `realm_id`",
             ),
             (
                 r#"{"proxies": [{"name": "a", "upstream": {"address": " "}}]}"#,
