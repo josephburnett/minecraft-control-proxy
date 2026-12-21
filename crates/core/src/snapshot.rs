@@ -22,6 +22,10 @@ pub struct Snapshot {
     pub entities: Vec<Entity>,
     pub inventory: Vec<ItemStack>,
     pub held_slot: Option<u32>,
+    /// Set while the game client speaks a protocol the backend has no data for: the session
+    /// is relayed but not observed, and tools that act refuse with this text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsupported_version: Option<String>,
 }
 
 impl Snapshot {
@@ -43,6 +47,7 @@ impl Snapshot {
             entities: Vec::new(),
             inventory: Vec::new(),
             held_slot: None,
+            unsupported_version: None,
         }
     }
 }

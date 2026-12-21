@@ -4,6 +4,10 @@
 //! Connections are handled concurrently: server list pings are answered at any time with the
 //! upstream's own status (fetched through a short cache), while only one game client may be
 //! in a session; a second one gets a login disconnect saying the proxy is busy.
+//!
+//! A client on a protocol newer than every bundled version is let in with the newest version's
+//! login and relayed opaquely ([`crate::relay`]): the snapshot carries `unsupported_version`,
+//! which `status` reports, and the acting tools refuse with it.
 
 use crate::actions::Actions;
 use crate::observe::Observer;
@@ -201,12 +205,20 @@ impl Proxy {
             }
             return;
         }
-        log::info!(
-            "{}: game client {peer} connecting with {} (protocol {})",
-            self.config.name,
-            version.name(),
-            version.protocol()
-        );
+        match leg.unsupported {
+            Some(protocol) => log::info!(
+                "{}: game client {peer} connecting with protocol {protocol}, newer than every \
+                 bundled version: {} login, then relayed without observation or tools",
+                self.config.name,
+                version.name()
+            ),
+            None => log::info!(
+                "{}: game client {peer} connecting with {} (protocol {})",
+                self.config.name,
+                version.name(),
+                version.protocol()
+            ),
+        }
         let result = self.run_session(leg, intention, peer).await;
         let detail = match &result {
             Ok(end) => {
@@ -287,7 +299,21 @@ impl Proxy {
             .set_profile(ready.profile.uuid, &ready.profile.name);
         let (tx, rx) = mpsc::channel(64);
         let phase = Arc::new(PhaseCell::default());
-        self.actions.attach(tx, phase.clone());
+        if let Some(protocol) = client.leg.unsupported {
+            // Nothing will be observed, so the session is "connected" from here, with a note.
+            let note = crate::version::unsupported_note(protocol);
+            log::warn!("{}: {note}", self.config.name);
+            self.snapshot.update(|s| {
+                s.status = Status::Connected;
+                s.unsupported_version = Some(note.clone());
+            });
+            self.events.push(Event::Status {
+                status: Status::Connected,
+                detail: Some(note),
+            });
+        } else {
+            self.actions.attach(tx, phase.clone());
+        }
         Ok(relay::run(client.leg, ready.leg, rx, self.observer.clone(), phase).await)
     }
 
@@ -408,6 +434,16 @@ async fn connect(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, 
     }
 }
 
+impl Proxy {
+    /// Acting tools refuse while the client's protocol is not bundled.
+    fn supported(&self) -> Result<(), Error> {
+        match self.snapshot.get().unsupported_version {
+            Some(note) => Err(Error::Unsupported(note)),
+            None => Ok(()),
+        }
+    }
+}
+
 impl Backend for Proxy {
     fn name(&self) -> &str {
         &self.config.name
@@ -431,6 +467,7 @@ impl Backend for Proxy {
 
     fn send_chat<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
+            self.supported()?;
             let name = self.snapshot.get().player_name.ok_or(Error::NotConnected)?;
             self.actions.send_chat(&name, text).await
         })
@@ -441,7 +478,10 @@ impl Backend for Proxy {
         command: &'a str,
         timeout: Duration,
     ) -> BoxFuture<'a, Result<CommandResult, Error>> {
-        Box::pin(self.actions.run_command(command, timeout))
+        Box::pin(async move {
+            self.supported()?;
+            self.actions.run_command(command, timeout).await
+        })
     }
 
     fn place_block<'a>(
@@ -573,18 +613,22 @@ mod tests {
             l.local_addr().unwrap()
         };
         let proxy = Proxy::start(config(dead, false), None).await.unwrap();
-        let stream = TcpStream::connect(proxy.local_addr()).await.unwrap();
-        let mut bot = Bot::new(Leg::tcp(stream, "proxy"));
-        let err = bot
-            .login("Steve", "localhost", 25565, 770)
-            .await
-            .unwrap_err();
-        assert!(
-            err.to_string().contains(
-                "mcbridge supports Minecraft 26.3 and 26.4.1; this client uses protocol 770"
-            ),
-            "{err}"
-        );
+        // Older than the oldest bundled version, and between two bundled versions.
+        for protocol in [770, 778] {
+            let stream = TcpStream::connect(proxy.local_addr()).await.unwrap();
+            let mut bot = Bot::new(Leg::tcp(stream, "proxy"));
+            let err = bot
+                .login("Steve", "localhost", 25565, protocol)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "protocol error: login disconnect: {}",
+                    crate::version::unsupported_message(protocol)
+                ),
+            );
+        }
         // Refused before a session started.
         assert_eq!(proxy.snapshot().status, Status::WaitingForClient);
 
@@ -843,5 +887,190 @@ mod tests {
         assert_eq!(relayed[..relayed.len() - 1], finished[..finished.len() - 1]);
         wait_status(&proxy, Status::Disconnected).await;
         assert_eq!(proxy.observer().decode_errors(), 0);
+    }
+
+    fn packet(space: crate::packets::Space, internal: i32, body: &[u8]) -> Vec<u8> {
+        let v = crate::version::latest();
+        let mut w = crate::codec::Writer::new();
+        w.varint(v.wire_id(space, internal).unwrap()).bytes(body);
+        w.into_inner()
+    }
+
+    /// A client on a protocol newer than every bundled one (9999) logs in with the newest
+    /// version's login (here online mode on the client leg, encryption and compression
+    /// upstream) against a stub upstream of that protocol. After login nothing is read: packets
+    /// whose ids mean `disconnect`, `finish_configuration`, `start_configuration` or
+    /// `configuration_acknowledged` in the newest version are relayed byte for byte without
+    /// ending the session or switching tables. Observation and the acting tools are off, and
+    /// `status` says why.
+    #[tokio::test]
+    async fn newer_protocol_is_relayed_opaquely_with_tools_off() {
+        use crate::packets::{Direction, Space, State};
+        let ccb = Space::new(State::Configuration, Direction::Clientbound);
+        let csb = Space::new(State::Configuration, Direction::Serverbound);
+        let pcb = Space::new(State::Play, Direction::Clientbound);
+        let psb = Space::new(State::Play, Direction::Serverbound);
+        let mut big = vec![0x33];
+        big.extend(std::iter::repeat_n(0x5a, 4000));
+        let to_client = vec![
+            packet(
+                ccb,
+                ids::configuration::clientbound::DISCONNECT,
+                b"\x08not one",
+            ),
+            packet(
+                ccb,
+                ids::configuration::clientbound::FINISH_CONFIGURATION,
+                &[],
+            ),
+            packet(pcb, ids::play::clientbound::START_CONFIGURATION, &[]),
+            packet(
+                pcb,
+                ids::play::clientbound::DISCONNECT,
+                b"\x0anot one either",
+            ),
+            big,
+        ];
+        let to_server = vec![
+            packet(
+                csb,
+                ids::configuration::serverbound::FINISH_CONFIGURATION,
+                &[],
+            ),
+            packet(psb, ids::play::serverbound::CONFIGURATION_ACKNOWLEDGED, &[]),
+            packet(psb, ids::play::serverbound::CHAT_COMMAND, b"\x04kill"),
+        ];
+        let last = vec![0x7e, 1, 2, 3];
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (sent, expected, final_packet) = (to_client.clone(), to_server.clone(), last.clone());
+        let server = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let fake = fake_upstream(
+                Leg::tcp(s, "proxy"),
+                FakeOpts {
+                    encrypt: true,
+                    compression: Some(128),
+                    ..FakeOpts::default()
+                },
+            )
+            .await
+            .unwrap();
+            let mut leg = fake.leg;
+            assert_eq!(
+                fake.intention.protocol_version, 9999,
+                "forwarded as declared"
+            );
+            assert!(leg.inbound.is_encrypted());
+            assert_eq!(leg.inbound.threshold(), Some(128));
+            leg.recv("client information").await.unwrap();
+            for p in &sent {
+                leg.send(p).await.unwrap();
+            }
+            for want in &expected {
+                assert_eq!(&leg.recv("opaque packet").await.unwrap(), want);
+            }
+            leg.send(&final_packet).await.unwrap();
+            // Wait for the client to close (the session must still be up until then).
+            assert!(leg.recv("end").await.is_err());
+        });
+
+        let has_joined: HasJoinedFn = Arc::new(|name, _| {
+            Box::pin(async move {
+                Ok(auth::java::Profile {
+                    id: "000000000000000000000000000abcde".into(),
+                    name,
+                })
+            })
+        });
+        let proxy = Proxy::start_with(config(addr, true), None, has_joined)
+            .await
+            .unwrap();
+        let stream = TcpStream::connect(proxy.local_addr()).await.unwrap();
+        let mut bot = Bot::new(Leg::tcp(stream, "proxy"));
+        bot.login("Steve", "localhost", 25565, 9999).await.unwrap();
+        assert!(bot.leg.inbound.is_encrypted(), "online mode encrypts");
+        assert_eq!(bot.leg.inbound.threshold(), None, "client leg uncompressed");
+        for want in &to_client {
+            assert_eq!(&bot.leg.recv("opaque packet").await.unwrap(), want);
+        }
+
+        wait_status(&proxy, Status::Connected).await;
+        let snap = proxy.snapshot();
+        let note = snap
+            .unsupported_version
+            .clone()
+            .expect("unsupported_version");
+        assert_eq!(note, crate::version::unsupported_note(9999));
+        assert!(note.starts_with("protocol 9999; playing works, tools are off until mcbridge is updated: run make add-version"));
+        assert_eq!(snap.player_name.as_deref(), Some("Steve"));
+        assert_eq!(
+            serde_json::to_value(&snap).unwrap()["unsupported_version"],
+            note.as_str()
+        );
+        for err in [
+            proxy
+                .run_command("time set day", Duration::from_secs(1))
+                .await
+                .unwrap_err(),
+            proxy.send_chat("hi").await.unwrap_err(),
+        ] {
+            assert_eq!(err, Error::Unsupported(note.clone()));
+        }
+
+        for p in &to_server {
+            bot.leg.send(p).await.unwrap();
+        }
+        assert_eq!(bot.leg.recv("last").await.unwrap(), last);
+        assert_eq!(proxy.snapshot().status, Status::Connected, "still relaying");
+        assert_eq!(proxy.observer().decode_errors(), 0, "nothing decoded");
+        assert!(proxy.snapshot().position.is_none(), "nothing observed");
+        bot.leg.close().await;
+        drop(bot);
+        server.await.unwrap();
+        wait_status(&proxy, Status::Disconnected).await;
+        assert_eq!(proxy.snapshot().unsupported_version, None);
+        let connected_note = proxy.events().since(0, 1000).into_iter().any(|e| {
+            matches!(&e.event, Event::Status { status: Status::Connected, detail: Some(d) } if *d == note)
+        });
+        assert!(connected_note, "the note is in the event log");
+    }
+
+    /// On a protocol newer than every bundled one, a login the newest flow cannot complete
+    /// ends with the refusal every unsupported protocol gets, plus the reason.
+    #[tokio::test]
+    async fn newer_protocol_login_failure_says_the_version_is_unsupported() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let mut leg = Leg::tcp(s, "proxy");
+            let i = Intention::decode(&leg.recv("intention").await.unwrap()).unwrap();
+            assert_eq!(i.protocol_version, 9999);
+            leg.recv("hello").await.unwrap();
+            // A login packet the newest version does not have.
+            leg.send(&[0x7f, 0]).await.unwrap();
+            let _ = leg.recv("close").await;
+        });
+        let proxy = Proxy::start(config(addr, false), None).await.unwrap();
+        let stream = TcpStream::connect(proxy.local_addr()).await.unwrap();
+        let mut bot = Bot::new(Leg::tcp(stream, "proxy"));
+        let err = bot
+            .login("Steve", "localhost", 25565, 9999)
+            .await
+            .unwrap_err()
+            .to_string();
+        let latest = crate::version::latest().name();
+        assert!(
+            err.starts_with(&format!(
+                "protocol error: login disconnect: {} (mcbridge tried the {latest} login: ",
+                crate::version::unsupported_message(9999)
+            )),
+            "{err}"
+        );
+        assert!(err.contains("unexpected login packet 0x7f"), "{err}");
+        wait_status(&proxy, Status::Disconnected).await;
+        assert_eq!(proxy.snapshot().unsupported_version, None);
     }
 }

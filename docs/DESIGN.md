@@ -211,12 +211,36 @@ proxy it is omitted.
   state; at log level `debug` every login packet of both legs is logged by name and size.
 - Protocol versions: several releases are bundled (26.3 = protocol 777, 26.4.1 = 779; `crates/java/src/version.rs`).
   The version of a session is the protocol the client declares in its handshake, forwarded upstream as is,
-  so both legs speak it; other protocols get a login disconnect naming the supported versions (server list
-  pings work for any protocol). Code names packets by internal ids (the union of every version's packets);
+  so both legs speak it; a protocol newer than every bundled one gets the play-only fallback below, and older
+  or in-between protocols get a login disconnect naming the supported versions (server list pings work for
+  any protocol). Code names packets by internal ids (the union of every version's packets);
   each version's table maps wire ids to internal ids and back by array index, once per packet on the relay.
   Registries and translations are per version. Packet layouts are shared code, so a new release is a data
   regeneration plus a check of the layouts the observer decodes (`live_observe_direct`, on a world with
   normal terrain as well as the flat test world: 779's per-block biomes only show there).
+- Play-only fallback for newer clients (`version::Support::Newer`, `Leg::unsupported`): Minecraft renumbers
+  play packets several times a year but rarely changes the login, so a client on a protocol newer than the
+  newest bundled version is logged in with the newest version's login flow and login ids (its own protocol
+  number still goes upstream in the handshake and into the 779 key exchange transcript). The proxy has to
+  understand the login state anyway: it terminates encryption and compression on each leg, so it must
+  recognise `key`, `apply_options`, `setup_compression`, `custom_query`/`cookie_request`, `login_finished`
+  and `login_acknowledged`. After login the relay runs in opaque mode: it looks at no packet id at all. The
+  framing of each leg (compression threshold, encryption) is fixed by the end of login and no configuration
+  or play packet changes it, so deframing and re-framing opaque packets stays exact. What the relay
+  normally derives from ids is switched off rather than guessed: phase tracking (`finish_configuration`,
+  `start_configuration`, `configuration_acknowledged`; the phase stays `configuration`, so actions never
+  see play), the end on the server's `disconnect` (the session ends when a side closes its connection,
+  which a vanilla server does right after `disconnect`, relayed like any packet), observation, and
+  injection (refused). Reading unknown ids through the newest table would misbehave: an ordinary packet
+  renumbered onto `disconnect` would end the session. The snapshot carries `unsupported_version`
+  ("protocol N; playing works, tools are off until mcbridge is updated: run make add-version ..."), which
+  `status` reports and `run_commands`/`build`/`teleport`/`chat` fail with. If the login itself fails (a
+  changed login packet, layout or exchange), the client gets the usual unsupported-version refusal with the
+  supported versions and the reason; a refusal from the server itself is forwarded unchanged, as always.
+- Adding a release: `make add-version V=<release>` (`crates/gendata/src/add_version.rs`) downloads and
+  verifies the server jar, runs the data generator in Docker, writes the data and the generated tables, and
+  reports the packets added, removed and renamed against the previous newest version, flagging those the
+  code names. Field layouts are not compared; `live_observe_direct` checks them.
 - Chat signing: commands without signed arguments use the unsigned `chat_command` packet. Chat as the player
   is sent as `/tellraw @a` through a command so it never conflicts with the client's signed chat session.
 - Watched packets: `login`/`respawn` (dimension), `player_position` (both directions), `system_chat`,

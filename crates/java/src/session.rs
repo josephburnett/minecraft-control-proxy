@@ -45,6 +45,12 @@
 //! At debug level every login packet of both legs is logged by name and size (never contents).
 //! A failure on either leg reaches the game client as a login disconnect with the reason, as
 //! long as the client is still in the login state.
+//!
+//! A client on a protocol newer than every bundled version ([`version::Support::Newer`]) logs
+//! in with the newest version's flow and ids, its own protocol number in the handshake and the
+//! key exchange transcript; [`Leg::unsupported`] marks both legs, so the relay passes
+//! configuration and play through without looking at packet ids. If that login fails, the
+//! client is told its version is unsupported, with the supported versions and the reason.
 
 use crate::codec::{self, Reader, Writer};
 use crate::crypto::{self, ServerKey};
@@ -83,6 +89,9 @@ pub struct Leg<R, W> {
     pub peer: String,
     /// The protocol this connection speaks: [`version::oldest`] until the handshake selects one.
     pub version: &'static Version,
+    /// The client's protocol when it is newer than every bundled version: login used
+    /// `version`'s flow, and configuration and play ids are unknown.
+    pub unsupported: Option<i32>,
 }
 
 /// A leg over a real TCP stream.
@@ -111,6 +120,7 @@ where
             phase: Phase::Handshake,
             peer: peer.into(),
             version: version::oldest(),
+            unsupported: None,
         }
     }
 
@@ -306,9 +316,10 @@ where
     Ok(intention)
 }
 
-/// Select the leg's version from the client's handshake. A protocol the proxy does not bundle
-/// gets a login disconnect naming the supported versions (after the client's `Hello`, which it
-/// sends right behind the handshake).
+/// Select the leg's version from the client's handshake. A protocol newer than every bundled
+/// version gets the newest one with [`Leg::unsupported`] set; any other protocol the proxy does
+/// not bundle gets a login disconnect naming the supported versions (after the client's
+/// `Hello`, which it sends right behind the handshake).
 pub async fn select_version<R, W>(
     leg: &mut Leg<R, W>,
     intention: &Intention,
@@ -317,9 +328,24 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    if let Some(v) = version::by_protocol(intention.protocol_version) {
-        leg.version = v;
-        return Ok(v);
+    match version::support(intention.protocol_version) {
+        version::Support::Bundled(v) => {
+            leg.version = v;
+            return Ok(v);
+        }
+        version::Support::Newer(v) => {
+            log::warn!(
+                "{} uses protocol {}, newer than every bundled version: trying the {} login, \
+                 then relaying without observation or tools",
+                leg.peer,
+                intention.protocol_version,
+                v.name()
+            );
+            leg.version = v;
+            leg.unsupported = Some(intention.protocol_version);
+            return Ok(v);
+        }
+        version::Support::Refused => {}
     }
     let msg = version::unsupported_message(intention.protocol_version);
     log::warn!("refusing {}: {msg}", leg.peer);
@@ -411,6 +437,20 @@ impl From<Error> for Refusal {
     }
 }
 
+/// How a failed login is worded for the game client. On a protocol newer than every bundled
+/// version the failure is most likely the version itself, so the client gets the refusal any
+/// unsupported protocol gets, with what went wrong.
+fn login_failure<R, W>(leg: &Leg<R, W>, msg: &str) -> String {
+    match leg.unsupported {
+        Some(protocol) => format!(
+            "{} (mcbridge tried the {} login: {msg})",
+            version::unsupported_message(protocol),
+            leg.version.name()
+        ),
+        None => msg.to_owned(),
+    }
+}
+
 /// Client leg after `Intention`: read `Hello`, authenticate (online mode) and check the allow
 /// list. On refusal the client gets a `LoginDisconnect` with the reason.
 pub async fn accept_client<R, W>(
@@ -429,9 +469,19 @@ where
             hello,
             verified,
         }),
-        Err(Refusal(msg)) => Err(refuse(&mut leg, &msg).await),
+        Err(Refusal(msg)) => {
+            let msg = if msg.ends_with(NOT_ALLOWED) {
+                msg
+            } else {
+                login_failure(&leg, &msg)
+            };
+            Err(refuse(&mut leg, &msg).await)
+        }
     }
 }
+
+/// End of the allow-list refusal (a policy, not a version problem: never reworded).
+const NOT_ALLOWED: &str = " is not allowed to use this proxy";
 
 async fn client_login<R, W>(
     leg: &mut Leg<R, W>,
@@ -522,10 +572,7 @@ where
     if !auth.allow_identities.is_empty() && !auth.allow_identities.iter().any(|a| dashless(a) == id)
     {
         log::warn!("refusing {} ({id}): not in allow_identities", hello.name);
-        return Err(Refusal(format!(
-            "{} is not allowed to use this proxy",
-            hello.name
-        )));
+        return Err(Refusal(format!("{}{NOT_ALLOWED}", hello.name)));
     }
     Ok((hello, verified))
 }
@@ -582,9 +629,12 @@ fn parse_profile_uuid(id: &str) -> Result<Uuid, Error> {
 enum DialError {
     /// The client is still in the login state: tell it with a login disconnect.
     Tell(String),
-    /// The client already has its answer (the server's own disconnect) or has left the login
-    /// state.
+    /// The client already has its answer (the server's own disconnect).
     Quiet(Error),
+    /// The client was sent `login_finished` and has left the login state, as far as the
+    /// version's ids tell. On an unsupported protocol that is not certain, so the client is
+    /// told anyway.
+    Left(Error),
 }
 
 /// A failure of the upstream leg itself, worded for the player.
@@ -619,11 +669,17 @@ where
 {
     match upstream_login(client, up, target, identity).await {
         Ok(ready) => Ok(ready),
-        Err(DialError::Quiet(e)) => {
+        Err(DialError::Left(e)) if client.leg.unsupported.is_some() => {
+            let msg = login_failure(&client.leg, &e.to_string());
+            refuse(&mut client.leg, &msg).await;
+            Err(Error::Protocol(msg))
+        }
+        Err(DialError::Quiet(e) | DialError::Left(e)) => {
             log::debug!("login: failed: {e}");
             Err(e)
         }
         Err(DialError::Tell(msg)) => {
+            let msg = login_failure(&client.leg, &msg);
             refuse(&mut client.leg, &msg).await;
             Err(Error::Protocol(msg))
         }
@@ -656,8 +712,9 @@ where
         port: target.port,
         intent: Intent::Login,
     };
-    // Both legs speak the client's version.
+    // Both legs speak the client's version (and share its unsupported mark).
     up.version = client.leg.version;
+    up.unsupported = client.leg.unsupported;
     let v = up.version;
     up.send_packet(&intention).await.map_err(upstream_failed)?;
     up.phase = Phase::Login;
@@ -827,7 +884,7 @@ where
                     .map_err(client_failed)?;
                 // From here the client is leaving the login state: a login disconnect would
                 // not be understood any more.
-                let quiet = DialError::Quiet;
+                let quiet = DialError::Left;
                 let ack = client
                     .leg
                     .recv_step(Serverbound, "login acknowledged")
@@ -836,7 +893,7 @@ where
                 let ack_id = client.leg.internal_id(Serverbound, &ack).map_err(quiet)?;
                 if ack_id != ids::login::serverbound::LOGIN_ACKNOWLEDGED {
                     let (wire, _) = split_id(&ack).unwrap_or((-1, &[]));
-                    return Err(DialError::Quiet(Error::Protocol(format!(
+                    return Err(DialError::Left(Error::Protocol(format!(
                         "client sent login packet {wire:#x} instead of login_acknowledged"
                     ))));
                 }
@@ -944,7 +1001,8 @@ pub(crate) mod tests {
         use Direction::Clientbound;
         let intention = Intention::decode_exact(&leg.recv("intention").await.unwrap()).unwrap();
         leg.phase = Phase::Login;
-        leg.version = version::by_protocol(intention.protocol_version).unwrap_or(version::oldest());
+        // A protocol newer than every bundled one: a future server whose login is the newest's.
+        leg.version = version::by_protocol(intention.protocol_version).unwrap_or(version::latest());
         let v = leg.version;
         let modern = intention.protocol_version >= kex::FIRST_PROTOCOL;
         let hello = Hello::decode_exact(&leg.recv("hello").await.unwrap()).unwrap();
@@ -1433,10 +1491,14 @@ pub(crate) mod tests {
     }
 
     async fn refused_779(auth: ClientAuth) -> String {
+        refused_as(auth, 779).await
+    }
+
+    async fn refused_as(auth: ClientAuth, protocol: i32) -> String {
         let (bot_leg, client_leg) = pair("proxy", "client");
         let bot = tokio::spawn(async move {
             let mut bot = Bot::new(bot_leg);
-            bot.login("Steve", "localhost", 25565, 779).await
+            bot.login("Steve", "localhost", 25565, protocol).await
         });
         let mut cleg = client_leg;
         let intention = read_intention(&mut cleg).await.unwrap();
@@ -1455,6 +1517,67 @@ pub(crate) mod tests {
         let (auth, _) = online(&["ffffffffffffffffffffffffffffffff"], Ok(steve()));
         let msg = refused_779(auth).await;
         assert!(msg.contains("Steve is not allowed"), "{msg}");
+    }
+
+    /// A protocol newer than every bundled one: both legs carry the mark through the newest
+    /// version's login (in-memory legs, stub upstream of protocol 9999), and the upstream sees
+    /// the client's own protocol.
+    #[tokio::test]
+    async fn newer_protocol_logs_in_with_the_newest_flow_and_marks_both_legs() {
+        let (bot_leg, client_leg) = pair("proxy", "client");
+        let (up_leg, server_leg) = pair("server", "proxy");
+        let server = tokio::spawn(fake_upstream(
+            server_leg,
+            FakeOpts {
+                encrypt: true,
+                compression: Some(64),
+                ..FakeOpts::default()
+            },
+        ));
+        let bot = tokio::spawn(async move {
+            let mut bot = Bot::new(bot_leg);
+            bot.login("Steve", "localhost", 25565, 9999).await.unwrap();
+            bot
+        });
+        let mut cleg = client_leg;
+        let intention = read_intention(&mut cleg).await.unwrap();
+        let v = select_version(&mut cleg, &intention).await.unwrap();
+        assert_eq!(v, version::latest());
+        assert_eq!(cleg.unsupported, Some(9999));
+        let mut client = accept_client(cleg, intention, &ClientAuth::offline())
+            .await
+            .unwrap();
+        let ready = dial_upstream(&mut client, up_leg, &target(), &Identity::Offline)
+            .await
+            .unwrap();
+        let fake = server.await.unwrap().unwrap();
+        bot.await.unwrap();
+        assert_eq!(fake.intention.protocol_version, 9999);
+        assert_eq!(ready.leg.unsupported, Some(9999));
+        assert_eq!(ready.leg.version, version::latest());
+        assert!(ready.leg.inbound.is_encrypted());
+        assert_eq!(ready.leg.inbound.threshold(), Some(64));
+        assert_eq!(client.leg.phase, Phase::Configuration);
+    }
+
+    /// On a protocol newer than every bundled one, client-leg login failures are worded as
+    /// the unsupported-version refusal; the allow list's refusal is not.
+    #[tokio::test]
+    async fn newer_protocol_client_refusals() {
+        let (auth, _) = online(&[], Err("Steve has not joined".into()));
+        let msg = refused_as(auth, 9999).await;
+        let want = format!(
+            "protocol error: login disconnect: {} (mcbridge tried the {} login: Failed to verify",
+            version::unsupported_message(9999),
+            version::latest().name()
+        );
+        assert!(msg.starts_with(&want), "{msg}");
+        let (auth, _) = online(&["ffffffffffffffffffffffffffffffff"], Ok(steve()));
+        let msg = refused_as(auth, 9999).await;
+        assert_eq!(
+            msg,
+            "protocol error: login disconnect: Steve is not allowed to use this proxy"
+        );
     }
 
     /// A client whose signature does not match the exchange (here: it derived the keys for

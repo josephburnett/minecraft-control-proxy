@@ -6,9 +6,11 @@
 //! session holds a `&'static Version` and passes it around for free.
 //!
 //! **Selection.** A connection's version is the protocol the game client declares in its
-//! handshake ([`by_protocol`]); the proxy forwards that protocol upstream unchanged, so both legs
-//! of a session speak the same version. A login from an unsupported protocol is refused with
-//! [`unsupported_message`]; server list pings work for any protocol.
+//! handshake ([`support`]); the proxy forwards that protocol upstream unchanged, so both legs
+//! of a session speak the same version. A protocol newer than every bundled one is attempted
+//! with the newest version's login and then relayed opaquely, with observation and tools off
+//! ([`Support::Newer`]); an older or in-between protocol is refused with
+//! [`unsupported_message`]. Server list pings work for any protocol.
 //!
 //! **Packet ids.** The crate's code names packets by *internal* ids ([`crate::packet_ids`]): the
 //! union of every bundled version's packets, equal to the oldest version's wire ids, with later
@@ -135,6 +137,37 @@ impl Version {
     pub fn wire_id(&self, space: Space, internal: i32) -> Option<i32> {
         self.packets().wire(space, internal)
     }
+}
+
+/// How the proxy handles a client's protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Support {
+    /// A bundled version: full observation and tools.
+    Bundled(&'static Version),
+    /// Newer than every bundled version: log in with this version's (the newest) login flow,
+    /// which rarely changes, then relay configuration and play without knowing their packet
+    /// ids. Playing works; observation and tools are off.
+    Newer(&'static Version),
+    /// Older than the oldest bundled version, or between two bundled ones: refused.
+    Refused,
+}
+
+/// [`Support`] for a handshake's protocol number.
+pub fn support(protocol: i32) -> Support {
+    match by_protocol(protocol) {
+        Some(v) => Support::Bundled(v),
+        None if protocol > latest().protocol() => Support::Newer(latest()),
+        None => Support::Refused,
+    }
+}
+
+/// What `status` and the tools say about a session on a protocol newer than every bundled one.
+pub fn unsupported_note(protocol: i32) -> String {
+    format!(
+        "protocol {protocol}; playing works, tools are off until mcbridge is updated: run make \
+         add-version (mcbridge supports Minecraft {})",
+        supported_names()
+    )
 }
 
 /// The version for a handshake's protocol number, if bundled.
@@ -357,6 +390,28 @@ mod tests {
             ids::login::clientbound::SETUP_COMPRESSION
         );
         assert_eq!(v.internal_id(LOGIN_CB, 99), -1);
+    }
+
+    #[test]
+    fn newer_protocols_fall_back_and_others_are_refused() {
+        let newest = latest();
+        assert_eq!(support(777), Support::Bundled(oldest()));
+        assert_eq!(support(newest.protocol()), Support::Bundled(newest));
+        assert_eq!(support(newest.protocol() + 1), Support::Newer(newest));
+        assert_eq!(support(9999), Support::Newer(newest));
+        assert_eq!(support(770), Support::Refused, "older than the oldest");
+        assert_eq!(
+            support(778),
+            Support::Refused,
+            "between two bundled versions"
+        );
+        assert_eq!(support(-1), Support::Refused);
+        let note = unsupported_note(9999);
+        assert!(
+            note.starts_with("protocol 9999; playing works, tools are off"),
+            "{note}"
+        );
+        assert!(note.contains("run make add-version"), "{note}");
     }
 
     #[test]

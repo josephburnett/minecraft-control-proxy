@@ -17,6 +17,16 @@
 //! Both legs speak the session's [`Version`]. Each packet's wire id is mapped to its internal
 //! id ([`ids`]) with one table lookup, and only internal ids are matched; injected packets carry
 //! internal ids and are renumbered to wire ids before they are framed.
+//!
+//! **Opaque mode** (a client protocol newer than every bundled version, [`Leg::unsupported`]):
+//! configuration and play ids are unknown, so no id is looked at. Packets are deframed and
+//! re-framed exactly as above (the framing of each leg was fixed at login and no later packet
+//! changes it), nothing is observed, the phase is never tracked (it stays `configuration`, so
+//! actions see no play state), injections are refused, and the session ends only when a side
+//! closes its connection or fails: a vanilla server closes the connection right after its
+//! `disconnect`, which is relayed like any other packet. Reading an unknown id as a known one
+//! would be wrong in both directions: a renumbered `disconnect` or `start_configuration` id
+//! could end the session or switch the tables on an ordinary packet.
 
 use crate::codec::{Reader, Writer};
 use crate::observe::{Dir, Observer};
@@ -127,6 +137,7 @@ async fn client_to_server<CR, UW>(
     phase_cell: &PhaseCell,
     inject: &mut mpsc::Receiver<Injection>,
     stop: &mut watch::Receiver<bool>,
+    opaque: Option<i32>,
 ) -> Stop
 where
     CR: AsyncRead + Unpin,
@@ -156,6 +167,10 @@ where
                     Ok(None) => break,
                     Err(e) => return end(format!("client stream: {e}")),
                 };
+                if opaque.is_some() {
+                    outbound.encode_into(&p, &mut out);
+                    continue;
+                }
                 let wire = packet_id(&p).unwrap_or(-1);
                 let id = v.internal_id(Space::new(phase, Dir::Serverbound), wire);
                 outbound.encode_into(&p, &mut out);
@@ -192,6 +207,13 @@ where
                     inject_open = false;
                     continue;
                 };
+                if let Some(protocol) = opaque {
+                    if let Some(done) = inj.done {
+                        let note = crate::version::unsupported_note(protocol);
+                        let _ = done.send(Err(Error::Unsupported(note)));
+                    }
+                    continue;
+                }
                 if phase != Phase::Play {
                     if let Some(done) = inj.done {
                         let _ = done.send(Err(Error::NotConnected));
@@ -233,6 +255,7 @@ async fn server_to_client<UR, CW>(
     v: &'static Version,
     observer: &Observer,
     stop: &mut watch::Receiver<bool>,
+    opaque: bool,
 ) -> Stop
 where
     UR: AsyncRead + Unpin,
@@ -258,6 +281,10 @@ where
                     Ok(None) => break,
                     Err(e) => return end(format!("server stream: {e}")),
                 };
+                if opaque {
+                    outbound.encode_into(&p, &mut out);
+                    continue;
+                }
                 let wire = packet_id(&p).unwrap_or(-1);
                 let id = v.internal_id(Space::new(phase, Dir::Clientbound), wire);
                 outbound.encode_into(&p, &mut out);
@@ -301,7 +328,8 @@ where
 
 /// Relay until either side closes, errors or the server sends `disconnect`; then close both
 /// legs. Both legs must have finished login (configuration state) and speak the same version
-/// (the client leg's is used).
+/// (the client leg's is used). A client leg marked [`Leg::unsupported`] is relayed in opaque
+/// mode (see the module documentation).
 pub async fn run<CR, CW, UR, UW>(
     client: Leg<CR, CW>,
     upstream: Leg<UR, UW>,
@@ -318,6 +346,13 @@ where
     let (stop_tx, stop_rx) = watch::channel(false);
     let stop_tx = Arc::new(stop_tx);
     let v = client.version;
+    let opaque = client.unsupported;
+    if let Some(protocol) = opaque {
+        log::info!(
+            "relay: protocol {protocol} is not bundled: relaying opaquely, observation and \
+             injection off"
+        );
+    }
     if upstream.version != v {
         log::warn!(
             "relay: client speaks {}, upstream leg {}; using the client's",
@@ -357,6 +392,7 @@ where
             &phase_cell,
             &mut inject,
             &mut stop,
+            opaque,
         )
         .await;
         phase_cell.set(Phase::Handshake);
@@ -369,7 +405,15 @@ where
     let tx = stop_tx;
     let s2c = tokio::spawn(async move {
         let r = server_to_client(
-            &mut u_r, &mut u_in, &mut c_w, &mut c_out, u_phase, v, &obs, &mut stop,
+            &mut u_r,
+            &mut u_in,
+            &mut c_w,
+            &mut c_out,
+            u_phase,
+            v,
+            &obs,
+            &mut stop,
+            opaque.is_some(),
         )
         .await;
         let _ = tx.send(true);

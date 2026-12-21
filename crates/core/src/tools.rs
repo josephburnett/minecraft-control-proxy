@@ -343,7 +343,7 @@ fn specs() -> Vec<ToolSpec> {
     vec![
         spec(
             "status",
-            "Connection state of every proxy (or just `target`): status (waiting_for_client, connecting, connected, disconnected), player name and id, position, rotation, dimension, health, game mode, world time, server, players, entities, inventory, plus notes such as auth_required.",
+            "Connection state of every proxy (or just `target`): status (waiting_for_client, connecting, connected, disconnected), player name and id, position, rotation, dimension, health, game mode, world time, server, players, entities, inventory, plus notes such as auth_required, and unsupported_version when the game client is newer than the proxy's data (playing works, tools are off).",
             object(Map::new(), &[]),
         ),
         spec(

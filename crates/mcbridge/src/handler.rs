@@ -58,7 +58,9 @@ as the player. Each configured proxy has a name; pass it as `target` only when s
 
 Start with `status` to see whether a game client is connected (status `connected`), who the player \
 is, and where they are. Notes such as `auth_required` mean the proxy cannot sign in upstream until \
-someone runs `mcbridge auth <edition>` in a terminal.
+someone runs `mcbridge auth <edition>` in a terminal. `unsupported_version` means the game client \
+is newer than the proxy's data: the player can play, but observation and the acting tools are off \
+until mcbridge is updated (`make add-version`); tell the user rather than retrying.
 
 - `run_commands`: run commands as the player, in order, with per-command output.
 - `build`: build boxes, hollow boxes, spheres, cylinders, lines and explicit block lists with the \

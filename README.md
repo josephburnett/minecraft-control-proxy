@@ -59,7 +59,11 @@ Connect the game:
 
 - **Switch / phone / Xbox (Bedrock):** on the same Wi-Fi, the proxy appears under Friends or LAN games.
 - **Windows (Bedrock):** LAN games, or Add Server with this machine's address and the listen port.
-- **Java:** add a server with the Java listen address.
+- **Java:** add a server with the Java listen address. Supported releases are listed in
+  `crates/java/data/README.md`. A client newer than all of them can still play through the proxy (it logs in
+  with the newest release's login and is relayed without being read), but Claude's tools are off for that
+  session and `status` says so (`unsupported_version`) until the release is added with
+  `make add-version V=<release>`. Older clients are refused with the list of supported releases.
 
 Diagnostics: `mcbridge ping bedrock <host:port>`, `mcbridge ping java <host[:port]>`,
 `--log-level debug`. Logs go to the file named in the config, never to stdout.
