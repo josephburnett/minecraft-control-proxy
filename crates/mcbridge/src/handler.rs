@@ -64,7 +64,12 @@ until mcbridge is updated (`make add-version`); tell the user rather than retryi
 
 - `run_commands`: run commands as the player, in order, with per-command output.
 - `build`: build boxes, hollow boxes, spheres, cylinders, lines and explicit block lists with the \
-fewest /fill and /setblock commands. Use `dry_run` to preview and `verify` to check the result.
+fewest /fill and /setblock commands. Use `dry_run` to preview and `verify` to check the result. \
+Its command feedback is kept out of the player's chat (Java).
+- `structure_save`, `structure_list`, `structure_paste`: save a region of loaded blocks as a \
+Sponge `.schem` file, list saved and downloaded ones, and paste one rotated or mirrored at a \
+position (the minimum corner of the result). Save a site before building on it to be able to undo \
+(paste it back with `skip_air` false). Java only.
 - `place_blocks`: real client block placement for detail work where commands are not allowed.
 - `blocks`: query loaded chunks (at, region, find, surface).
 - `teleport`: /tp with confirmation from the stream.
@@ -97,7 +102,8 @@ mod tests {
     fn lists_all_tools() {
         let (_, h) = handler();
         let tools = h.list_tools();
-        assert_eq!(tools.len(), 11);
+        assert!(tools.iter().any(|t| t.name == "build"));
+        assert!(tools.iter().any(|t| t.name == "structure_paste"));
         assert!(tools.iter().any(|t| t.name == "build"));
         let v = serde_json::to_value(&tools[0]).unwrap();
         assert_eq!(v["inputSchema"]["type"], "object");

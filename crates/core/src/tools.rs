@@ -5,6 +5,8 @@
 //! to the MCP server with a thin shim.
 
 use crate::build::{self, Shape};
+use crate::structures::{self, Store};
+use crate::transform::{Mirror, Transform};
 use crate::{Backend, BlockPos, BlockState, Dimension, Edition, Error, Event, Status, Vec3};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -36,6 +38,7 @@ const MAX_LISTED: usize = 20;
 pub struct Tools {
     backends: Vec<Arc<dyn Backend>>,
     notes: Mutex<HashMap<String, Map<String, Value>>>,
+    store: Store,
 }
 
 fn parse<T: DeserializeOwned>(args: Value) -> Result<T, Error> {
@@ -119,6 +122,8 @@ struct RunCommandsArgs {
     delay_ms: u64,
     #[serde(default = "default_timeout")]
     timeout_ms: u64,
+    #[serde(default)]
+    quiet: bool,
 }
 
 #[derive(Deserialize)]
@@ -139,6 +144,49 @@ struct BuildArgs {
     stop_on_error: bool,
     #[serde(default)]
     edition: Option<Edition>,
+    #[serde(default = "default_true")]
+    quiet: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StructureSaveArgs {
+    #[serde(default)]
+    target: Option<String>,
+    name: String,
+    from: BlockPos,
+    to: BlockPos,
+    #[serde(default)]
+    dimension: Option<String>,
+    #[serde(default)]
+    overwrite: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StructurePasteArgs {
+    #[serde(default)]
+    target: Option<String>,
+    name: String,
+    position: BlockPos,
+    #[serde(default)]
+    rotate: u32,
+    #[serde(default)]
+    mirror: Mirror,
+    #[serde(default = "default_true")]
+    skip_air: bool,
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    verify: bool,
+    #[serde(default)]
+    delay_ms: u64,
+    #[serde(default = "default_timeout")]
+    timeout_ms: u64,
+    #[serde(default)]
+    stop_on_error: bool,
+    #[serde(default = "default_true")]
+    quiet: bool,
 }
 
 #[derive(Deserialize)]
@@ -171,6 +219,16 @@ enum BlocksQuery {
     Surface,
 }
 
+/// A corner whose `y` may be left out where a query needs none.
+#[derive(Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields)]
+struct Corner {
+    x: i32,
+    #[serde(default)]
+    y: Option<i32>,
+    z: i32,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BlocksArgs {
@@ -182,9 +240,9 @@ struct BlocksArgs {
     #[serde(default)]
     pos: Option<BlockPos>,
     #[serde(default)]
-    from: Option<BlockPos>,
+    from: Option<Corner>,
     #[serde(default)]
-    to: Option<BlockPos>,
+    to: Option<Corner>,
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
@@ -272,6 +330,19 @@ fn pos_schema(description: &str) -> Value {
     })
 }
 
+fn corner_schema(description: &str) -> Value {
+    json!({
+        "type": "object",
+        "description": description,
+        "properties": {
+            "x": {"type": "integer"},
+            "y": {"type": "integer", "description": "Required for region."},
+            "z": {"type": "integer"}
+        },
+        "required": ["x", "z"]
+    })
+}
+
 fn target_schema() -> Value {
     json!({
         "type": "string",
@@ -354,7 +425,8 @@ fn specs() -> Vec<ToolSpec> {
                     "commands": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Commands such as \"time set day\" or \"/give @s diamond 3\"."},
                     "stop_on_error": {"type": "boolean", "description": "Stop at the first failed command. Default true."},
                     "delay_ms": {"type": "integer", "minimum": 0, "description": "Pause between commands. Default 0."},
-                    "timeout_ms": {"type": "integer", "minimum": 1, "description": "How long to collect each command's output. Default 3000."}
+                    "timeout_ms": {"type": "integer", "minimum": 1, "description": "How long to collect each command's output. Default 3000."},
+                    "quiet": {"type": "boolean", "description": "Withhold the commands' feedback from the player's chat (Java; the output is still returned). Default false."}
                 })),
                 &["commands"],
             ),
@@ -370,9 +442,49 @@ fn specs() -> Vec<ToolSpec> {
                     "delay_ms": {"type": "integer", "minimum": 0, "description": "Pause between commands (rate limit). Default 0."},
                     "timeout_ms": {"type": "integer", "minimum": 1, "description": "Per-command output timeout. Default 3000."},
                     "stop_on_error": {"type": "boolean", "description": "Stop at the first failed command. Default false."},
-                    "edition": {"type": "string", "enum": ["bedrock", "java"], "description": "Command syntax to compile for. Defaults to the target proxy's edition; needed only for a dry run without a proxy."}
+                    "edition": {"type": "string", "enum": ["bedrock", "java"], "description": "Command syntax to compile for. Defaults to the target proxy's edition; needed only for a dry run without a proxy."},
+                    "quiet": {"type": "boolean", "description": "Keep the \"Successfully filled\" feedback out of the player's chat (Java; it is still collected). Default true."}
                 })),
                 &["shapes"],
+            ),
+        ),
+        spec(
+            "structure_save",
+            "Save the blocks between two corners (inclusive) of the observed world as a structure file (Sponge .schem v3, readable by WorldEdit and other tools) under a name. Every block must be in a loaded chunk; at most 1048576 blocks. Block entity data (chest contents, sign text) and entities are not saved. Java only. Returns the size, non-air block count, palette size and file path. Save a site before building on it to be able to undo with structure_paste (skip_air false).",
+            object(
+                props(json!({
+                    "name": {"type": "string", "minLength": 1, "description": "Structure name: the file name without .schem. No slashes, not starting with a dot."},
+                    "from": pos_schema("First corner, inclusive."),
+                    "to": pos_schema("Opposite corner, inclusive."),
+                    "dimension": {"type": "string", "description": "overworld, nether, end or a custom id. Defaults to the player's current dimension."},
+                    "overwrite": {"type": "boolean", "description": "Replace an existing structure of that name. Default false."}
+                })),
+                &["name", "from", "to"],
+            ),
+        ),
+        spec(
+            "structure_list",
+            "Structures in the structures directory (saved ones and .schem files put there by hand, e.g. downloaded): name, size [x, y, z], non-air blocks, palette size, data version, and counts of block entities and entities the file carries (not pasted). Unreadable files are listed with an error.",
+            object(Map::new(), &[]),
+        ),
+        spec(
+            "structure_paste",
+            "Paste a structure with the fewest /fill and /setblock commands, optionally rotated and mirrored (block states such as facing, axis, sign rotation, fence connections, stair shapes, door hinges and rail shapes follow). `position` is where the minimum corner (lowest x, y and z) of the structure lands after rotating and mirroring: the paste fills position to position + size - 1, with x and z of the size swapped for 90 and 270. Blocks are placed in an order that gives torches, doors, carpets, sand and water their support first. Block entity data and entities in the file are not placed (counted in the result). Java only. Use dry_run to see the commands and the occupied box first.",
+            object(
+                props(json!({
+                    "name": {"type": "string", "minLength": 1, "description": "Structure name, as structure_list shows it."},
+                    "position": pos_schema("Minimum corner of the pasted box (after the transform)."),
+                    "rotate": {"type": "integer", "enum": [0, 90, 180, 270], "description": "Clockwise rotation seen from above, in degrees. Default 0."},
+                    "mirror": {"type": "string", "enum": ["none", "x", "z"], "description": "Mirror before rotating: x flips east and west, z flips north and south. Default none."},
+                    "skip_air": {"type": "boolean", "description": "Leave the world as it is where the structure has air. false clears those blocks too (use it to restore a saved site). Default true."},
+                    "dry_run": {"type": "boolean", "description": "Only compile; return the commands without running them. Default false."},
+                    "verify": {"type": "boolean", "description": "After pasting, compare up to 200 sampled positions with the world model. Default false."},
+                    "delay_ms": {"type": "integer", "minimum": 0, "description": "Pause between commands. Default 0."},
+                    "timeout_ms": {"type": "integer", "minimum": 1, "description": "Per-command output timeout. Default 3000."},
+                    "stop_on_error": {"type": "boolean", "description": "Stop at the first failed command. Default false."},
+                    "quiet": {"type": "boolean", "description": "Keep the commands' feedback out of the player's chat (Java; it is still collected). Default true."}
+                })),
+                &["name", "position"],
             ),
         ),
         spec(
@@ -404,8 +516,8 @@ fn specs() -> Vec<ToolSpec> {
                 props(json!({
                     "query": {"type": "string", "enum": ["at", "region", "find", "surface"], "description": "Which query to run."},
                     "pos": pos_schema("at: block position."),
-                    "from": pos_schema("region: first corner."),
-                    "to": pos_schema("region: opposite corner."),
+                    "from": corner_schema("region: first corner."),
+                    "to": corner_schema("region: opposite corner."),
                     "name": {"type": "string", "description": "find: substring of the block name, e.g. \"diamond_ore\" or \"log\"."},
                     "center": pos_schema("find: search center; defaults to the player's position."),
                     "radius": {"type": "integer", "minimum": 0, "maximum": MAX_FIND_RADIUS, "description": "find: search radius (cube). Default 16."},
@@ -479,12 +591,100 @@ fn specs() -> Vec<ToolSpec> {
 
 // ---- tools ------------------------------------------------------------------------------------
 
+/// How to run a compiled command list.
+struct Run {
+    delay_ms: u64,
+    timeout_ms: u64,
+    stop_on_error: bool,
+    quiet: bool,
+}
+
+/// Run commands in order and summarize: counts, the first failures, elapsed time and how many
+/// feedback lines were kept out of the player's chat.
+async fn execute(backend: &dyn Backend, commands: &[String], run: &Run) -> Map<String, Value> {
+    let timeout = Duration::from_millis(run.timeout_ms.max(1));
+    let started = Instant::now();
+    let (mut ok, mut failed, mut unknown, mut ran, mut withheld) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut failures = Vec::new();
+    for (i, cmd) in commands.iter().enumerate() {
+        if i > 0 && run.delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(run.delay_ms)).await;
+        }
+        ran += 1;
+        let result = if run.quiet {
+            backend.run_command_quiet(cmd, timeout).await
+        } else {
+            backend.run_command(cmd, timeout).await
+        };
+        let (failure, fatal) = match result {
+            Ok(r) => {
+                withheld += r.withheld;
+                match r.success {
+                    Some(true) => {
+                        ok += 1;
+                        (None, false)
+                    }
+                    None => {
+                        unknown += 1;
+                        (None, false)
+                    }
+                    Some(false) => (
+                        Some(json!({"index": i, "command": cmd, "output": r.output})),
+                        false,
+                    ),
+                }
+            }
+            Err(e) => (
+                Some(json!({"index": i, "command": cmd, "error": e.to_string()})),
+                e == Error::NotConnected,
+            ),
+        };
+        if let Some(f) = failure {
+            failed += 1;
+            if failures.len() < MAX_LISTED {
+                failures.push(f);
+            }
+            if run.stop_on_error || fatal {
+                break;
+            }
+        }
+    }
+    let mut out = Map::new();
+    out.insert("proxy".into(), json!(backend.name()));
+    out.insert("command_count".into(), json!(commands.len()));
+    out.insert("commands_run".into(), json!(ran));
+    out.insert("succeeded".into(), json!(ok));
+    out.insert("failed".into(), json!(failed));
+    out.insert("unknown".into(), json!(unknown));
+    out.insert("failures".into(), json!(failures));
+    out.insert(
+        "elapsed_ms".into(),
+        json!(started.elapsed().as_millis() as u64),
+    );
+    if run.quiet && backend.quiet_supported() {
+        out.insert("feedback_withheld".into(), json!(withheld));
+    }
+    out
+}
+
 impl Tools {
     pub fn new(backends: Vec<Arc<dyn Backend>>) -> Tools {
         Tools {
             backends,
             notes: Mutex::new(HashMap::new()),
+            store: Store::new("structures"),
         }
+    }
+
+    /// Keep structure files in `dir` (created when the first one is saved).
+    pub fn with_structures_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Tools {
+        self.store = Store::new(dir);
+        self
+    }
+
+    pub fn structures(&self) -> &Store {
+        &self.store
     }
 
     pub fn backends(&self) -> &[Arc<dyn Backend>] {
@@ -523,6 +723,9 @@ impl Tools {
             "status" => self.status(parse(args)?),
             "run_commands" => self.run_commands(parse(args)?).await,
             "build" => self.build(parse(args)?).await,
+            "structure_save" => self.structure_save(parse(args)?),
+            "structure_list" => self.structure_list(parse(args)?),
+            "structure_paste" => self.structure_paste(parse(args)?).await,
             "place_blocks" => self.place_blocks(parse(args)?).await,
             "blocks" => self.blocks(parse(args)?),
             "teleport" => self.teleport(parse(args)?).await,
@@ -628,7 +831,12 @@ impl Tools {
                 results.push(json!({"command": raw, "success": false, "error": "empty command"}));
                 (true, false)
             } else {
-                match backend.run_command(cmd, timeout).await {
+                let run = if a.quiet {
+                    backend.run_command_quiet(cmd, timeout).await
+                } else {
+                    backend.run_command(cmd, timeout).await
+                };
+                match run {
                     Ok(r) => {
                         let f = r.success == Some(false);
                         match r.success {
@@ -660,6 +868,7 @@ impl Tools {
         }
         Ok(json!({
             "proxy": backend.name(),
+            "quiet": a.quiet && backend.quiet_supported(),
             "results": results,
             "summary": {
                 "total": a.commands.len(),
@@ -697,62 +906,150 @@ impl Tools {
         let Some(backend) = backend else {
             return Err(Error::Invalid("no proxy to build with".into()));
         };
-        let timeout = Duration::from_millis(a.timeout_ms.max(1));
-        let started = Instant::now();
-        let (mut ok, mut failed, mut unknown, mut run) = (0usize, 0usize, 0usize, 0usize);
-        let mut failures = Vec::new();
-        for (i, cmd) in plan.commands.iter().enumerate() {
-            if i > 0 && a.delay_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(a.delay_ms)).await;
-            }
-            run += 1;
-            let (failure, fatal) = match backend.run_command(cmd, timeout).await {
-                Ok(r) => match r.success {
-                    Some(true) => {
-                        ok += 1;
-                        (None, false)
-                    }
-                    None => {
-                        unknown += 1;
-                        (None, false)
-                    }
-                    Some(false) => (
-                        Some(json!({"index": i, "command": cmd, "output": r.output})),
-                        false,
-                    ),
-                },
-                Err(e) => (
-                    Some(json!({"index": i, "command": cmd, "error": e.to_string()})),
-                    e == Error::NotConnected,
-                ),
-            };
-            if let Some(f) = failure {
-                failed += 1;
-                if failures.len() < MAX_LISTED {
-                    failures.push(f);
-                }
-                if a.stop_on_error || fatal {
-                    break;
-                }
-            }
-        }
-        let mut out = json!({
-            "proxy": backend.name(),
-            "edition": edition,
-            "command_count": plan.commands.len(),
-            "blocks": plan.blocks,
-            "commands_run": run,
-            "succeeded": ok,
-            "failed": failed,
-            "unknown": unknown,
-            "failures": failures,
-            "elapsed_ms": started.elapsed().as_millis() as u64,
-        });
+        let run = Run {
+            delay_ms: a.delay_ms,
+            timeout_ms: a.timeout_ms,
+            stop_on_error: a.stop_on_error,
+            quiet: a.quiet,
+        };
+        let mut out = execute(backend.as_ref(), &plan.commands, &run).await;
+        out.insert("edition".into(), json!(edition));
+        out.insert("blocks".into(), json!(plan.blocks));
         if a.verify {
             tokio::time::sleep(VERIFY_SETTLE).await;
-            out["verify"] = self.verify(backend.as_ref(), &a.shapes)?;
+            out.insert("verify".into(), self.verify(backend.as_ref(), &a.shapes)?);
         }
-        Ok(out)
+        Ok(Value::Object(out))
+    }
+
+    fn java_only(backend: &dyn Backend, tool: &str) -> Result<(), Error> {
+        if backend.edition() == Edition::Bedrock {
+            return Err(Error::Unsupported(format!(
+                "{tool} is not supported on Bedrock yet: structure files use Java block names \
+                 and states, which differ from Bedrock's"
+            )));
+        }
+        Ok(())
+    }
+
+    fn structure_save(&self, a: StructureSaveArgs) -> Result<Value, Error> {
+        let name = structures::sanitize(&a.name)?;
+        let backend = self.resolve(a.target.as_deref())?;
+        Tools::java_only(backend.as_ref(), "structure_save")?;
+        let dim = a
+            .dimension
+            .as_deref()
+            .map(parse_dimension)
+            .unwrap_or(backend.snapshot().dimension);
+        let mut s = structures::capture(&backend.world(), &dim, a.from, a.to)?;
+        s.data_version = backend.data_version().unwrap_or(0);
+        s.name = Some(name.clone());
+        s.author = backend.snapshot().player_name;
+        s.date = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_millis() as i64);
+        let path = self.store.save(&name, &s, a.overwrite)?;
+        let min = BlockPos::new(
+            a.from.x.min(a.to.x),
+            a.from.y.min(a.to.y),
+            a.from.z.min(a.to.z),
+        );
+        let max = BlockPos::new(
+            a.from.x.max(a.to.x),
+            a.from.y.max(a.to.y),
+            a.from.z.max(a.to.z),
+        );
+        Ok(json!({
+            "proxy": backend.name(),
+            "name": name,
+            "path": path.display().to_string(),
+            "dimension": dim,
+            "from": min,
+            "to": max,
+            "size": s.size,
+            "volume": s.volume(),
+            "blocks": s.solid_count(),
+            "palette": s.palette.len(),
+            "data_version": s.data_version,
+        }))
+    }
+
+    fn structure_list(&self, _a: TargetArgs) -> Result<Value, Error> {
+        let list = self.store.list();
+        Ok(json!({
+            "dir": self.store.dir().display().to_string(),
+            "count": list.len(),
+            "structures": list,
+        }))
+    }
+
+    async fn structure_paste(&self, a: StructurePasteArgs) -> Result<Value, Error> {
+        let backend = match (self.resolve(a.target.as_deref()), a.dry_run) {
+            (Ok(b), _) => Some(b),
+            (Err(_), true) => None,
+            (Err(e), false) => return Err(e),
+        };
+        if let Some(b) = backend {
+            Tools::java_only(b.as_ref(), "structure_paste")?;
+        }
+        let transform = Transform::new(a.rotate, a.mirror).map_err(Error::Invalid)?;
+        let s = self.store.load(&a.name)?;
+        let plan = structures::plan(&s, transform, a.position, a.skip_air)?;
+        let compiled = build::compile(Edition::Java, &plan.shapes)?;
+        let mut out = Map::new();
+        out.insert("structure".into(), json!(structures::sanitize(&a.name)?));
+        out.insert("size".into(), json!(transform.size(s.size)));
+        out.insert("from".into(), json!(plan.min));
+        out.insert("to".into(), json!(plan.max));
+        out.insert("placed".into(), json!(plan.placed));
+        out.insert("skipped_air".into(), json!(plan.skipped_air));
+        out.insert("phases".into(), json!(plan.phases));
+        out.insert("skipped_block_entities".into(), json!(s.block_entities));
+        out.insert("skipped_entities".into(), json!(s.entities));
+        let server = backend.and_then(|b| b.data_version());
+        if let Some(server) = server
+            && s.data_version != 0
+            && s.data_version != server
+        {
+            let note = if s.data_version > server {
+                format!(
+                    "saved by a newer game version (data version {} > {server}): blocks the \
+                     server does not know fail",
+                    s.data_version
+                )
+            } else {
+                format!(
+                    "saved by an older game version (data version {} < {server}): block names \
+                     are not upgraded, renamed ones fail",
+                    s.data_version
+                )
+            };
+            out.insert("note".into(), json!(note));
+        }
+        if a.dry_run {
+            out.insert("command_count".into(), json!(compiled.commands.len()));
+            out.insert("commands".into(), json!(compiled.commands));
+            return Ok(Value::Object(out));
+        }
+        let Some(backend) = backend else {
+            return Err(Error::Invalid("no proxy to paste with".into()));
+        };
+        let run = Run {
+            delay_ms: a.delay_ms,
+            timeout_ms: a.timeout_ms,
+            stop_on_error: a.stop_on_error,
+            quiet: a.quiet,
+        };
+        out.extend(execute(backend.as_ref(), &compiled.commands, &run).await);
+        if a.verify {
+            tokio::time::sleep(VERIFY_SETTLE).await;
+            out.insert(
+                "verify".into(),
+                self.verify(backend.as_ref(), &plan.shapes)?,
+            );
+        }
+        Ok(Value::Object(out))
     }
 
     fn verify(&self, backend: &dyn Backend, shapes: &[Shape]) -> Result<Value, Error> {
@@ -844,8 +1141,17 @@ impl Tools {
                 )
             }
             BlocksQuery::Region => {
-                let from = need(a.from, "from")?;
-                let to = need(a.to, "to")?;
+                let corner = |c: Option<Corner>, field: &str| -> Result<BlockPos, Error> {
+                    let c = c.ok_or_else(|| {
+                        Error::Invalid(format!("query \"region\" needs `{field}`"))
+                    })?;
+                    let y = c.y.ok_or_else(|| {
+                        Error::Invalid(format!("query \"region\" needs `{field}.y`"))
+                    })?;
+                    Ok(BlockPos::new(c.x, y, c.z))
+                };
+                let from = corner(a.from, "from")?;
+                let to = corner(a.to, "to")?;
                 let vol = ((from.x as i64 - to.x as i64).abs() + 1)
                     * ((from.y as i64 - to.y as i64).abs() + 1)
                     * ((from.z as i64 - to.z as i64).abs() + 1);
@@ -1072,11 +1378,11 @@ mod tests {
     fn schemas_are_valid() {
         let (_, t) = one(Edition::Java);
         let specs = t.specs();
-        assert_eq!(specs.len(), 11);
+        assert_eq!(specs.len(), 14);
         let mut names: Vec<_> = specs.iter().map(|s| s.name.clone()).collect();
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 11);
+        assert_eq!(names.len(), 14);
         for s in specs {
             assert!(!s.description.is_empty());
             let schema: Value =
@@ -1336,6 +1642,219 @@ mod tests {
         args["edition"] = json!("java");
         let v = t.call("build", args).await.unwrap();
         assert_eq!(v["commands"][0], "fill 0 64 0 4 64 4 minecraft:stone");
+    }
+
+    /// Apply `fill` / `setblock` commands (Java syntax, replace mode) to the mock's world.
+    fn apply_commands(b: &MockBackend) {
+        let world = b.world_ref().clone();
+        b.on_command(move |_, cmd| {
+            let t: Vec<&str> = cmd.split(' ').collect();
+            let n = |i: usize| t[i].parse::<i32>().unwrap();
+            let (from, to, block) = match t[0] {
+                "fill" => (
+                    BlockPos::new(n(1), n(2), n(3)),
+                    BlockPos::new(n(4), n(5), n(6)),
+                    t[7],
+                ),
+                "setblock" => (
+                    BlockPos::new(n(1), n(2), n(3)),
+                    BlockPos::new(n(1), n(2), n(3)),
+                    t[4],
+                ),
+                _ => return,
+            };
+            let block = BlockState::parse(block).unwrap();
+            for x in from.x.min(to.x)..=from.x.max(to.x) {
+                for y in from.y.min(to.y)..=from.y.max(to.y) {
+                    for z in from.z.min(to.z)..=from.z.max(to.z) {
+                        world.set_block(
+                            &Dimension::Overworld,
+                            BlockPos::new(x, y, z),
+                            block.clone(),
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn builds_are_quiet_by_default_and_run_commands_is_not() {
+        let (b, t) = one(Edition::Java);
+        let v = t.call("build", sphere_args()).await.unwrap();
+        assert_eq!(b.quiet_commands().len(), b.commands().len());
+        assert_eq!(v["feedback_withheld"], v["commands_run"]);
+        let mut args = sphere_args();
+        args["quiet"] = json!(false);
+        let (b, t) = one(Edition::Java);
+        let v = t.call("build", args).await.unwrap();
+        assert!(b.quiet_commands().is_empty());
+        assert!(v.get("feedback_withheld").is_none());
+
+        let (b, t) = one(Edition::Java);
+        let v = t
+            .call("run_commands", json!({"commands": ["time set day"]}))
+            .await
+            .unwrap();
+        assert!(b.quiet_commands().is_empty());
+        assert_eq!(v["quiet"], false);
+        let v = t
+            .call(
+                "run_commands",
+                json!({"commands": ["time set day"], "quiet": true}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(b.quiet_commands(), vec!["time set day"]);
+        assert_eq!(v["quiet"], true);
+        assert_eq!(v["results"][0]["withheld"], 1);
+        // Bedrock cannot withhold: the flag is accepted and reported as not applied.
+        let (_, t) = one(Edition::Bedrock);
+        let v = t
+            .call(
+                "run_commands",
+                json!({"commands": ["time set day"], "quiet": true}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(v["quiet"], false);
+    }
+
+    fn tools_with_store(
+        tag: &str,
+        edition: Edition,
+    ) -> (Arc<MockBackend>, Tools, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("mcbridge-tools-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let b = Arc::new(MockBackend::new("main", edition).with_status(Status::Connected));
+        let t = tools(vec![b.clone()]).with_structures_dir(&dir);
+        (b, t, dir)
+    }
+
+    #[tokio::test]
+    async fn structures_save_list_and_paste_rotated() {
+        let (b, t, dir) = tools_with_store("paste", Edition::Java);
+        b.set_data_version(Some(5141));
+        apply_commands(&b);
+        let w = b.world_ref().clone();
+        let d = Dimension::Overworld;
+        // A 3x2x2 site: stone floor, a furnace facing north on the west end, air elsewhere.
+        for x in 0..3 {
+            for z in 0..2 {
+                w.set_block(&d, BlockPos::new(x, 64, z), BlockState::new("stone"));
+                w.set_block(&d, BlockPos::new(x, 65, z), BlockState::air());
+            }
+        }
+        w.set_block(
+            &d,
+            BlockPos::new(0, 65, 0),
+            BlockState::new("furnace")
+                .with("facing", "north")
+                .with("lit", "false"),
+        );
+        let v = t
+            .call("structure_save", json!({"name": "hut", "from": {"x": 2, "y": 65, "z": 1}, "to": {"x": 0, "y": 64, "z": 0}}))
+            .await
+            .unwrap();
+        assert_eq!(v["size"], json!([3, 2, 2]));
+        assert_eq!(v["blocks"], 7);
+        assert_eq!(v["palette"], 3);
+        assert_eq!(v["data_version"], 5141);
+        assert!(dir.join("hut.schem").exists());
+        // Saving over it needs overwrite.
+        let again = json!({"name": "hut", "from": {"x": 0, "y": 64, "z": 0}, "to": {"x": 2, "y": 65, "z": 1}});
+        assert!(t.call("structure_save", again.clone()).await.is_err());
+        let mut ow = again;
+        ow["overwrite"] = json!(true);
+        t.call("structure_save", ow).await.unwrap();
+        // Unloaded or bad names are refused.
+        let e = t
+            .call("structure_save", json!({"name": "far", "from": {"x": 0, "y": 64, "z": 0}, "to": {"x": 40, "y": 64, "z": 0}}))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("not loaded"), "{e}");
+        assert!(t
+            .call("structure_save", json!({"name": "../x", "from": {"x": 0, "y": 64, "z": 0}, "to": {"x": 0, "y": 64, "z": 0}}))
+            .await
+            .is_err());
+
+        let v = t.call("structure_list", json!({})).await.unwrap();
+        assert_eq!(v["count"], 1);
+        assert_eq!(v["structures"][0]["name"], "hut");
+        assert_eq!(v["structures"][0]["size"], json!([3, 2, 2]));
+
+        // Paste rotated 90 at (100, 64, 100): the box is 2 wide (x) and 3 long (z).
+        let args = json!({"name": "hut", "position": {"x": 100, "y": 64, "z": 100}, "rotate": 90, "verify": true});
+        let mut dry = args.clone();
+        dry["dry_run"] = json!(true);
+        let v = t.call("structure_paste", dry).await.unwrap();
+        assert_eq!(v["to"], json!({"x": 101, "y": 65, "z": 102}));
+        assert!(b.commands().is_empty(), "a dry run runs nothing");
+        assert!(v["commands"].as_array().unwrap().len() >= 2);
+        let before = b.commands().len();
+        let v = t.call("structure_paste", args).await.unwrap();
+        assert_eq!(v["failed"], 0);
+        assert_eq!(v["placed"], 7);
+        assert_eq!(v["skipped_air"], 5);
+        assert_eq!(v["verify"]["mismatched"], 0, "{v}");
+        assert_eq!(v["verify"]["matched"], 7);
+        assert_eq!(b.quiet_commands().len(), b.commands().len() - before);
+        // The furnace at the north-west corner turned to the north-east corner, facing east.
+        let f = w.block_at(&d, BlockPos::new(101, 65, 100)).unwrap();
+        assert_eq!(f.name, "minecraft:furnace");
+        assert_eq!(f.properties["facing"], "east");
+        assert_eq!(
+            w.block_at(&d, BlockPos::new(100, 64, 102)),
+            Some(BlockState::new("stone"))
+        );
+
+        // Missing structure and bad rotation.
+        let e = t
+            .call(
+                "structure_paste",
+                json!({"name": "nope", "position": {"x": 0, "y": 0, "z": 0}}),
+            )
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("structures: hut"), "{e}");
+        assert!(
+            t.call(
+                "structure_paste",
+                json!({"name": "hut", "position": {"x": 0, "y": 0, "z": 0}, "rotate": 45})
+            )
+            .await
+            .is_err()
+        );
+        // An older server gets a note.
+        b.set_data_version(Some(5023));
+        let v = t
+            .call(
+                "structure_paste",
+                json!({"name": "hut", "position": {"x": 0, "y": 0, "z": 0}, "dry_run": true}),
+            )
+            .await
+            .unwrap();
+        assert!(v["note"].as_str().unwrap().contains("newer game version"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn structures_are_java_only() {
+        let (_, t, dir) = tools_with_store("bedrock", Edition::Bedrock);
+        let e = t
+            .call("structure_save", json!({"name": "x", "from": {"x": 0, "y": 0, "z": 0}, "to": {"x": 0, "y": 0, "z": 0}}))
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::Unsupported(_)), "{e}");
+        let e = t
+            .call(
+                "structure_paste",
+                json!({"name": "x", "position": {"x": 0, "y": 0, "z": 0}}),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::Unsupported(_)), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

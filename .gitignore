@@ -9,5 +9,8 @@ mcbridge.json
 *.log
 *.sock
 
+# Saved structures (structures_dir): the player's builds, local like mcbridge.json
+/structures/
+
 # Integration test server data
 /test/data/

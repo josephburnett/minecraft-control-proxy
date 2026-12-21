@@ -4,6 +4,7 @@
 //! {
 //!   "log": "mcbridge.log",
 //!   "auth_dir": ".auth",
+//!   "structures_dir": "structures",
 //!   "proxies": [
 //!     { "name": "realm", "edition": "bedrock", "listen": "127.0.0.1:19132",
 //!       "upstream": { "realm_invite_file": ".realm-invite" }, "allow_identities": ["<xuid>"] },
@@ -16,7 +17,8 @@
 //!
 //! Relative paths are resolved against the config file's directory. `account` names the cached
 //! sign-in a proxy uses (`mcbridge auth <edition> --account <name>`); proxies without it share the
-//! edition's default sign-in. Tokens live in `<auth_dir>/<account>/`.
+//! edition's default sign-in. Tokens live in `<auth_dir>/<account>/`. `structures_dir` holds the
+//! `.schem` files of `structure_save` / `structure_paste` (created when the first is saved).
 
 use mccore::Edition;
 use serde::Deserialize;
@@ -33,6 +35,8 @@ struct RawConfig {
     auth_dir: Option<String>,
     #[serde(default)]
     socket: Option<String>,
+    #[serde(default)]
+    structures_dir: Option<String>,
     proxies: Vec<RawProxy>,
 }
 
@@ -100,6 +104,8 @@ pub struct Config {
     pub auth_dir: PathBuf,
     /// Unix socket `serve` offers MCP on and `connect` dials.
     pub socket: PathBuf,
+    /// Directory of structure files (`.schem`).
+    pub structures_dir: PathBuf,
     pub proxies: Vec<ProxyConfig>,
 }
 
@@ -134,6 +140,7 @@ impl Config {
             log: base.join("mcbridge.log"),
             auth_dir: base.join(".auth"),
             socket: base.join("mcbridge.sock"),
+            structures_dir: base.join("structures"),
             proxies: Vec::new(),
         }
     }
@@ -300,6 +307,7 @@ impl Config {
             log: resolve(base, raw.log.as_deref().unwrap_or("mcbridge.log")),
             auth_dir: resolve(base, raw.auth_dir.as_deref().unwrap_or(".auth")),
             socket: resolve(base, raw.socket.as_deref().unwrap_or("mcbridge.sock")),
+            structures_dir: resolve(base, raw.structures_dir.as_deref().unwrap_or("structures")),
             proxies,
         })
     }
@@ -376,6 +384,7 @@ mod tests {
         .unwrap();
         assert_eq!(c.log, PathBuf::from("/srv/mc/mcbridge.log"));
         assert_eq!(c.auth_dir, PathBuf::from("/srv/mc/.auth"));
+        assert_eq!(c.structures_dir, PathBuf::from("/srv/mc/structures"));
         assert_eq!(c.proxies.len(), 2);
         assert_eq!(
             c.proxies[0].upstream,
@@ -534,11 +543,12 @@ mod tests {
         let path = dir.join("mcbridge.json");
         std::fs::write(
             &path,
-            r#"{"log": "logs/x.log", "proxies": [{"name": "j", "edition": "java", "upstream": {"address": "x"}}]}"#,
+            r#"{"log": "logs/x.log", "structures_dir": "builds", "proxies": [{"name": "j", "edition": "java", "upstream": {"address": "x"}}]}"#,
         )
         .unwrap();
         let c = Config::load(&path, false).unwrap();
         assert_eq!(c.log, dir.join("logs/x.log"));
+        assert_eq!(c.structures_dir, dir.join("builds"));
         assert!(Config::load(&dir.join("nope.json"), false).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }

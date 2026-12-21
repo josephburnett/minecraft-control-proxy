@@ -8,9 +8,12 @@
 pub mod build;
 pub mod events;
 pub mod nbt;
+pub mod schematic;
 pub mod snapshot;
+pub mod structures;
 pub mod testing;
 pub mod tools;
+pub mod transform;
 pub mod types;
 pub mod world;
 

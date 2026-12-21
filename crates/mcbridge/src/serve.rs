@@ -252,7 +252,7 @@ pub async fn start(config: &Config) -> Tools {
             }
         }
     }
-    let tools = Tools::new(backends);
+    let tools = Tools::new(backends).with_structures_dir(&config.structures_dir);
     for p in &config.proxies {
         accounts.notes(&tools, p);
         tools.set_note(&p.name, "listen", json!(p.listen.to_string()));
