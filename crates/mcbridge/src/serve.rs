@@ -1,4 +1,6 @@
-//! `serve`: sign in, start proxies, serve MCP on stdio until EOF or a signal.
+//! `serve`: sign in, start proxies and offer MCP on a Unix socket until a signal arrives.
+//! `connect`: relay stdin/stdout to that socket, so any number of MCP clients (each one a
+//! `connect` process started from `.mcp.json`) share the one running proxy.
 
 use crate::config::{Config, ProxyConfig};
 use crate::handler::{INSTRUCTIONS, ToolsHandler};
@@ -9,6 +11,7 @@ use mccore::{
 };
 use serde_json::json;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -285,7 +288,58 @@ async fn shutdown_signal() -> &'static str {
     }
 }
 
-/// Run until stdin closes or a signal arrives.
+/// Bind the MCP socket (mode 0600). A socket file left by a dead process is replaced; a live one
+/// means another `serve` already runs with this config.
+#[cfg(unix)]
+fn bind_socket(path: &Path) -> Result<tokio::net::UnixListener, String> {
+    use std::os::unix::fs::PermissionsExt;
+    if std::os::unix::net::UnixStream::connect(path).is_ok() {
+        return Err(format!(
+            "mcbridge is already running (MCP socket {} is in use)",
+            path.display()
+        ));
+    }
+    let _ = std::fs::remove_file(path);
+    let ctx = |e: std::io::Error| format!("cannot create the MCP socket {}: {e}", path.display());
+    let listener = tokio::net::UnixListener::bind(path).map_err(ctx)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(ctx)?;
+    Ok(listener)
+}
+
+/// Serve MCP to every client that connects to the socket, each with its own session.
+#[cfg(unix)]
+async fn accept_loop(listener: tokio::net::UnixListener, handler: Arc<ToolsHandler>) {
+    let mut next_id = 0u64;
+    loop {
+        let stream = match listener.accept().await {
+            Ok((s, _)) => s,
+            Err(e) => {
+                log::error!("MCP socket accept failed: {e}");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+        };
+        next_id += 1;
+        let id = next_id;
+        log::info!("MCP client {id} connected");
+        let (reader, writer) = stream.into_split();
+        let info = mcp::ServerInfo {
+            name: "mcbridge".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            instructions: Some(INSTRUCTIONS.into()),
+        };
+        let handler = handler.clone();
+        tokio::spawn(async move {
+            match mcp::serve(reader, writer, info, handler, None).await {
+                Ok(()) => log::info!("MCP client {id} disconnected"),
+                Err(e) => log::warn!("MCP client {id} failed: {e}"),
+            }
+        });
+    }
+}
+
+/// Run the proxies and the MCP socket until a signal arrives.
+#[cfg(unix)]
 pub async fn run(config: Config) -> Result<(), String> {
     log::info!(
         "mcbridge {} starting with {} prox{}",
@@ -297,29 +351,55 @@ pub async fn run(config: Config) -> Result<(), String> {
             "ies"
         }
     );
+    // Before the proxies, so a second instance stops here instead of fighting over their ports.
+    let listener = bind_socket(&config.socket)?;
     let tools = Arc::new(start(&config).await);
     let handler = Arc::new(ToolsHandler::new(tools));
-    let info = mcp::ServerInfo {
-        name: "mcbridge".into(),
-        version: env!("CARGO_PKG_VERSION").into(),
-        instructions: Some(INSTRUCTIONS.into()),
-    };
-    tokio::select! {
-        r = mcp::serve_stdio(info, handler, None) => match r {
-            Ok(()) => {
-                log::info!("stdin closed; shutting down");
-                Ok(())
-            }
-            Err(e) => {
-                log::error!("MCP server failed: {e}");
-                Err(format!("MCP server failed: {e}"))
-            }
-        },
-        sig = shutdown_signal() => {
-            log::info!("{sig} received; shutting down");
-            Ok(())
-        }
+    log::info!("MCP socket {}", config.socket.display());
+    for p in &config.proxies {
+        eprintln!("mcbridge: proxy {} ({}) on {}", p.name, p.edition, p.listen);
     }
+    eprintln!(
+        "mcbridge: running; log {}; Ctrl-C to stop",
+        config.log.display()
+    );
+    let sig = tokio::select! {
+        () = accept_loop(listener, handler) => unreachable!("the accept loop never returns"),
+        sig = shutdown_signal() => sig,
+    };
+    log::info!("{sig} received; shutting down");
+    let _ = std::fs::remove_file(&config.socket);
+    Ok(())
+}
+
+/// Relay stdin/stdout to a running `serve` until either side closes.
+#[cfg(unix)]
+pub async fn connect(socket: &Path) -> Result<(), String> {
+    let stream = tokio::net::UnixStream::connect(socket).await.map_err(|e| {
+        format!(
+            "the proxy is not running (MCP socket {}: {e}); start it with `make run`",
+            socket.display()
+        )
+    })?;
+    let (mut from_proxy, mut to_proxy) = stream.into_split();
+    let (mut stdin, mut stdout) = (tokio::io::stdin(), tokio::io::stdout());
+    tokio::select! {
+        _ = tokio::io::copy(&mut stdin, &mut to_proxy) => Ok(()),
+        r = tokio::io::copy(&mut from_proxy, &mut stdout) => match r {
+            Ok(_) => Err("the proxy stopped".into()),
+            Err(e) => Err(format!("the proxy connection failed: {e}")),
+        },
+    }
+}
+
+#[cfg(not(unix))]
+pub async fn run(_config: Config) -> Result<(), String> {
+    Err("serve needs Unix sockets, which this platform does not have".into())
+}
+
+#[cfg(not(unix))]
+pub async fn connect(_socket: &Path) -> Result<(), String> {
+    Err("connect needs Unix sockets, which this platform does not have".into())
 }
 
 #[cfg(test)]
@@ -384,6 +464,34 @@ mod tests {
             );
             assert_eq!(v[0]["account"], "kid");
             let _ = std::fs::remove_dir_all(dir);
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mcp_over_the_socket_serves_several_clients() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        crate::test_block_on(async {
+            let path =
+                std::env::temp_dir().join(format!("mcbridge-test-{}.sock", std::process::id()));
+            // A stale file from a dead process is replaced.
+            std::fs::write(&path, b"").unwrap();
+            let listener = bind_socket(&path).unwrap();
+            let handler = Arc::new(ToolsHandler::new(Arc::new(Tools::new(Vec::new()))));
+            tokio::spawn(accept_loop(listener, handler));
+            // A second instance is refused while the first one listens.
+            assert!(bind_socket(&path).unwrap_err().contains("already running"));
+            for _ in 0..2 {
+                let stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+                let (r, mut w) = stream.into_split();
+                w.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n")
+                    .await
+                    .unwrap();
+                let mut line = String::new();
+                BufReader::new(r).read_line(&mut line).await.unwrap();
+                assert!(line.contains("run_commands"), "{line}");
+            }
+            let _ = std::fs::remove_file(&path);
         })
     }
 }

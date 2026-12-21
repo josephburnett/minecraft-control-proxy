@@ -31,6 +31,8 @@ struct RawConfig {
     log: Option<String>,
     #[serde(default)]
     auth_dir: Option<String>,
+    #[serde(default)]
+    socket: Option<String>,
     proxies: Vec<RawProxy>,
 }
 
@@ -96,6 +98,8 @@ pub struct ProxyConfig {
 pub struct Config {
     pub log: PathBuf,
     pub auth_dir: PathBuf,
+    /// Unix socket `serve` offers MCP on and `connect` dials.
+    pub socket: PathBuf,
     pub proxies: Vec<ProxyConfig>,
 }
 
@@ -129,6 +133,7 @@ impl Config {
         Config {
             log: base.join("mcbridge.log"),
             auth_dir: base.join(".auth"),
+            socket: base.join("mcbridge.sock"),
             proxies: Vec::new(),
         }
     }
@@ -294,6 +299,7 @@ impl Config {
         Ok(Config {
             log: resolve(base, raw.log.as_deref().unwrap_or("mcbridge.log")),
             auth_dir: resolve(base, raw.auth_dir.as_deref().unwrap_or(".auth")),
+            socket: resolve(base, raw.socket.as_deref().unwrap_or("mcbridge.sock")),
             proxies,
         })
     }

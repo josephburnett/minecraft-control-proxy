@@ -2,7 +2,7 @@
   "mcpServers": {
     "minecraft": {
       "command": "target/release/mcbridge",
-      "args": ["serve", "--config", "mcbridge.json"],
+      "args": ["connect", "--config", "mcbridge.json"],
       "env": {}
     }
   }

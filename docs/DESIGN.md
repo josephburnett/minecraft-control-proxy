@@ -39,13 +39,16 @@ docs/                     this file, VERIFY.md (manual checklist), protocol note
 
 ## Process model
 
-`mcbridge serve` is started by Claude Code from `.mcp.json`. stdin/stdout carry MCP. Logs go to a file
-(never stdout). The process runs one or more **proxies** from the config file, each with an edition, a listen
+`mcbridge serve` runs on its own (`make run`) and offers MCP on a Unix socket (`mcbridge.sock`, mode 0600,
+`socket` in the config). Claude Code starts `mcbridge connect` from `.mcp.json`: a relay between its
+stdin/stdout and that socket, so sessions come and go without restarting the proxy and several can attach at
+once, each with its own MCP session over the shared proxies. A second `serve` on the same socket refuses to
+start. Logs go to a file (never stdout). The process runs one or more **proxies** from the config file, each with an edition, a listen
 address and an upstream. Each proxy accepts one game client at a time and keeps its listener open across
 sessions.
 
 ```
-                    MCP (stdio)
+          MCP (stdio -> connect -> socket)
   Claude Code  <------------------>  mcbridge
                                       |  core: EventLog, World, Snapshot, tools
                                       |
@@ -236,7 +239,7 @@ Additional per-proxy fields: `account` (a named sign-in; its tokens live in `<au
 two devices playing at once use two proxies with two accounts), `offline` (self-signed login for
 offline-mode test servers). Top level: `auth_dir` (default `.auth`).
 
-Subcommands: `serve` (default, MCP on stdio), `auth <edition> [--account NAME]` (interactive device-code
+Subcommands: `serve` (default, proxies plus MCP on the socket), `connect` (stdio relay to a running `serve`), `auth <edition> [--account NAME]` (interactive device-code
 login), `realms <edition>` (list reachable Realms), `ping <edition> <address>` (status query).
 
 ## Dependency policy

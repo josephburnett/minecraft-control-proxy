@@ -45,8 +45,14 @@ cargo build --release
    Tokens are cached under `.auth/` (mode 0600, gitignored).
 3. For a Bedrock Realm, put the invite code in `.realm-invite`. `target/release/mcbridge realms bedrock`
    lists the Realms the account can see; `realms java` prints the ids Java proxies use.
-4. `.mcp.json` is already set up to start `mcbridge serve` for Claude Code. Restart Claude Code in this
-   directory and run the `status` tool.
+4. Start the proxy with `make run` (it builds, signs in if needed and runs `mcbridge serve` in the
+   foreground). It keeps running on its own; Claude Code sessions attach to it and detach without
+   disturbing the game. `.mcp.json` is already set up for that: it starts `mcbridge connect`, a relay
+   between Claude Code and the running proxy's MCP socket (`mcbridge.sock`). Start Claude Code in this
+   directory and run the `status` tool. Several sessions can attach at once; they all act as the same
+   player.
+
+The Makefile also has `make build`, `make test`, `make lint` and `make clean`.
 
 Connect the game:
 

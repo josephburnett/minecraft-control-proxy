@@ -7,7 +7,8 @@ pub const USAGE: &str = "\
 mcbridge: a Minecraft proxy that is also an MCP server
 
 USAGE:
-    mcbridge [OPTIONS] [serve]                 Run the proxies and serve MCP on stdin/stdout (default)
+    mcbridge [OPTIONS] [serve]                 Run the proxies and offer MCP on a local socket (default)
+    mcbridge [OPTIONS] connect                 Bridge stdin/stdout to a running `serve` (what .mcp.json starts)
     mcbridge [OPTIONS] auth <bedrock|java>     Sign in with a Microsoft account (device code) and cache tokens
     mcbridge [OPTIONS] realms <bedrock|java>   List the Realms the account can join (signs in if needed)
     mcbridge [OPTIONS] ping <bedrock|java> <address>
@@ -22,6 +23,7 @@ OPTIONS:
     -V, --version            Show the version
 
 Logs go to the file named by \"log\" in the config (default mcbridge.log), never to stdout.
+The MCP socket is the file named by \"socket\" (default mcbridge.sock next to the config).
 Run `mcbridge auth <edition>` once in a terminal before `serve` so the proxies can sign in
 from the token cache without prompting.
 ";
@@ -29,6 +31,7 @@ from the token cache without prompting.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Serve,
+    Connect,
     Auth(Edition),
     Realms(Edition),
     Ping(Edition, String),
@@ -105,6 +108,7 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
         let cmd = pos.next();
         let command = match cmd.as_deref() {
             None | Some("serve") => Command::Serve,
+            Some("connect") => Command::Connect,
             Some("auth") => Command::Auth(parse_edition(pos.next(), "auth")?),
             Some("realms") => Command::Realms(parse_edition(pos.next(), "realms")?),
             Some("ping") => {
@@ -181,6 +185,7 @@ mod tests {
             p("ping java play.example.net:25565").unwrap().command,
             Command::Ping(Edition::Java, "play.example.net:25565".into())
         );
+        assert_eq!(p("connect").unwrap().command, Command::Connect);
         assert_eq!(p("--help").unwrap().command, Command::Help);
         assert_eq!(p("auth --help").unwrap().command, Command::Help);
         assert_eq!(p("help").unwrap().command, Command::Help);

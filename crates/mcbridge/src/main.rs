@@ -39,6 +39,7 @@ fn run(argv: impl IntoIterator<Item = String>) -> i32 {
             0
         }
         Command::Serve => serve_main(&args),
+        Command::Connect => connect_main(&args),
         Command::Auth(_) | Command::Realms(_) | Command::Ping(..) => tool_main(&args),
     }
 }
@@ -74,13 +75,30 @@ fn serve_main(args: &Args) -> i32 {
         }
     };
     let result = rt.block_on(serve::run(config));
-    // The stdin reader may be parked in a blocking read; do not wait for it.
     rt.shutdown_timeout(Duration::from_millis(500));
     log::logger().flush();
     match result {
         Ok(()) => 0,
         Err(e) => {
-            // stderr never carries MCP, so a fatal error can be reported there too.
+            eprintln!("mcbridge: {e}");
+            1
+        }
+    }
+}
+
+/// `connect`: the stdio MCP server Claude Code starts; it only relays to a running `serve`.
+fn connect_main(args: &Args) -> i32 {
+    let result = tool_config(args).and_then(|config| {
+        let rt = runtime()?;
+        let r = rt.block_on(serve::connect(&config.socket));
+        // The stdin reader may be parked in a blocking read; do not wait for it.
+        rt.shutdown_timeout(Duration::from_millis(100));
+        r
+    });
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            // stderr never carries MCP, so the reason can be reported there.
             eprintln!("mcbridge: {e}");
             1
         }
