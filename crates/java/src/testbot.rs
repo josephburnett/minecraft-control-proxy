@@ -83,6 +83,9 @@ where
                 uuid: Uuid::from_u128(0x1234),
             })
             .await?;
+        // 779 (offline servers): `setup_compression` only announces the threshold; framing
+        // switches after `login_acknowledged` (docs/JAVA-LOGIN-779.md).
+        let mut announced: Option<Option<usize>> = None;
         loop {
             let p = self.leg.recv("login").await?;
             let id = self.leg.internal_id(Direction::Clientbound, &p)?;
@@ -113,6 +116,11 @@ where
                     self.leg.inbound.set_compression(t);
                     self.leg.outbound.set_compression(t);
                 }
+                cb::SETUP_COMPRESSION => {
+                    let mut r = crate::codec::Reader::new(split_id(&p).unwrap().1);
+                    let t = r.varint().map_err(|e| Error::Protocol(e.to_string()))?;
+                    announced = Some(crate::frame::threshold_from_wire(t));
+                }
                 cb::CUSTOM_QUERY => {
                     // Vanilla answers every login plugin request with "not understood".
                     let q = crate::packets::login::CustomQuery::decode_for(v, &p).unwrap();
@@ -127,6 +135,10 @@ where
                     let f = LoginFinished::decode_for(v, &p).unwrap();
                     self.login_finished_raw = Some(p.clone());
                     self.leg.send_packet(&LoginAcknowledged).await?;
+                    if let Some(t) = announced {
+                        self.leg.inbound.set_compression(t);
+                        self.leg.outbound.set_compression(t);
+                    }
                     self.leg.phase = Phase::Configuration;
                     // What the vanilla client sends first in configuration.
                     let info = ClientInfo {

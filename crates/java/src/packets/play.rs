@@ -194,10 +194,12 @@ pub struct SpawnInfo {
     pub dimension_type: i32,
     /// Dimension (level) identifier, e.g. `minecraft:overworld`.
     pub dimension_name: String,
+    /// Not sent since 779 (decodes as 0).
     pub hashed_seed: i64,
     pub game_mode: i32,
     /// `None` when undefined.
     pub previous_game_mode: Option<i32>,
+    /// Not sent since 779 (decodes as false).
     pub is_debug: bool,
     pub is_flat: bool,
     pub death_location: Option<(String, BlockPos)>,
@@ -205,18 +207,22 @@ pub struct SpawnInfo {
     pub sea_level: i32,
 }
 
+/// 26.4 (protocol 779) dropped the hashed seed and the debug flag from the spawn info.
+const SPAWN_INFO_WITHOUT_SEED: i32 = 779;
+
 impl SpawnInfo {
     fn read(r: &mut Reader<'_>) -> Result<SpawnInfo> {
+        let old = !r.version().since(SPAWN_INFO_WITHOUT_SEED);
         Ok(SpawnInfo {
             dimension_type: r.varint()?,
             dimension_name: r.identifier()?,
-            hashed_seed: r.i64()?,
+            hashed_seed: if old { r.i64()? } else { 0 },
             game_mode: r.varint()?,
             previous_game_mode: match r.varint()? {
                 0 => None,
                 n => Some(n - 1),
             },
-            is_debug: r.bool()?,
+            is_debug: old && r.bool()?,
             is_flat: r.bool()?,
             death_location: r.option(|r| Ok((r.identifier()?, r.block_pos()?)))?,
             portal_cooldown: r.varint()?,
@@ -225,13 +231,18 @@ impl SpawnInfo {
     }
 
     fn write(&self, w: &mut Writer) {
+        let old = !w.version().since(SPAWN_INFO_WITHOUT_SEED);
         w.varint(self.dimension_type)
-            .identifier(&self.dimension_name)
-            .i64(self.hashed_seed)
-            .varint(self.game_mode)
-            .varint(self.previous_game_mode.map_or(0, |m| m + 1))
-            .bool(self.is_debug)
-            .bool(self.is_flat)
+            .identifier(&self.dimension_name);
+        if old {
+            w.i64(self.hashed_seed);
+        }
+        w.varint(self.game_mode)
+            .varint(self.previous_game_mode.map_or(0, |m| m + 1));
+        if old {
+            w.bool(self.is_debug);
+        }
+        w.bool(self.is_flat)
             .option(&self.death_location, |w, (d, p)| {
                 w.identifier(d).block_pos(*p);
             })
@@ -435,11 +446,19 @@ pub struct PositionStep {
     pub tick_offset: i32,
 }
 
+/// 26.4 (protocol 779) added `start_immediately` to stepped paths (`entity_position_sync` and
+/// the move-entity deltas) and the head yaw to `entity_position_sync`.
+const STEPPED_PATH_FLAG: i32 = 779;
+
 /// Position path of `entity_position_sync`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PositionPath {
     Linear(Vec3),
-    Stepped(Vec<PositionStep>),
+    Stepped {
+        steps: Vec<PositionStep>,
+        /// Sent since 779, after the steps (false before).
+        start_immediately: bool,
+    },
 }
 
 impl PositionPath {
@@ -447,7 +466,7 @@ impl PositionPath {
     pub fn end(&self) -> Option<Vec3> {
         match self {
             PositionPath::Linear(v) => Some(*v),
-            PositionPath::Stepped(steps) => steps.last().map(|s| s.position),
+            PositionPath::Stepped { steps, .. } => steps.last().map(|s| s.position),
         }
     }
 }
@@ -459,6 +478,8 @@ pub struct EntityPositionSync {
     pub path: PositionPath,
     pub yaw: f32,
     pub pitch: f32,
+    /// Sent since 779 (0 before).
+    pub head_yaw: f32,
     pub on_ground: bool,
 }
 
@@ -466,15 +487,19 @@ impl Packet for EntityPositionSync {
     const ID: i32 = cb::ENTITY_POSITION_SYNC;
     const SPACE: super::Space = cb::SPACE;
     fn decode_body(r: &mut Reader<'_>) -> Result<Self> {
+        let new = r.version().since(STEPPED_PATH_FLAG);
         let entity_id = r.varint()?;
         let path = match r.varint()? {
             0 => PositionPath::Linear(read_vec3(r)?),
-            1 => PositionPath::Stepped(r.array_of(usize::MAX, |r| {
-                Ok(PositionStep {
-                    position: read_vec3(r)?,
-                    tick_offset: r.varint()?,
-                })
-            })?),
+            1 => PositionPath::Stepped {
+                steps: r.array_of(usize::MAX, |r| {
+                    Ok(PositionStep {
+                        position: read_vec3(r)?,
+                        tick_offset: r.varint()?,
+                    })
+                })?,
+                start_immediately: new && r.bool()?,
+            },
             t => return Err(Error::Invalid(format!("position path type {t}"))),
         };
         Ok(EntityPositionSync {
@@ -482,24 +507,36 @@ impl Packet for EntityPositionSync {
             path,
             yaw: r.f32()?,
             pitch: r.f32()?,
+            head_yaw: if new { r.f32()? } else { 0.0 },
             on_ground: r.bool()?,
         })
     }
     fn encode_body(&self, w: &mut Writer) {
+        let new = w.version().since(STEPPED_PATH_FLAG);
         w.varint(self.entity_id);
         match &self.path {
             PositionPath::Linear(v) => {
                 w.varint(0);
                 write_vec3(w, v);
             }
-            PositionPath::Stepped(steps) => {
+            PositionPath::Stepped {
+                steps,
+                start_immediately,
+            } => {
                 w.varint(1).array_of(steps, |w, s| {
                     write_vec3(w, &s.position);
                     w.varint(s.tick_offset);
                 });
+                if new {
+                    w.bool(*start_immediately);
+                }
             }
         }
-        w.f32(self.yaw).f32(self.pitch).bool(self.on_ground);
+        w.f32(self.yaw).f32(self.pitch);
+        if new {
+            w.f32(self.head_yaw);
+        }
+        w.bool(self.on_ground);
     }
 }
 
@@ -589,20 +626,20 @@ pub struct LightData {
 impl LightData {
     pub fn read(r: &mut Reader<'_>) -> Result<LightData> {
         Ok(LightData {
-            sky_mask: r.bitset()?,
-            block_mask: r.bitset()?,
-            empty_sky_mask: r.bitset()?,
-            empty_block_mask: r.bitset()?,
+            sky_mask: r.bitset_bytes()?,
+            block_mask: r.bitset_bytes()?,
+            empty_sky_mask: r.bitset_bytes()?,
+            empty_block_mask: r.bitset_bytes()?,
             sky_arrays: r.array_of(4096, |r| r.byte_array(2048).map(<[u8]>::to_vec))?,
             block_arrays: r.array_of(4096, |r| r.byte_array(2048).map(<[u8]>::to_vec))?,
         })
     }
 
     pub fn write(&self, w: &mut Writer) {
-        w.bitset(&self.sky_mask)
-            .bitset(&self.block_mask)
-            .bitset(&self.empty_sky_mask)
-            .bitset(&self.empty_block_mask)
+        w.bitset_bytes(&self.sky_mask)
+            .bitset_bytes(&self.block_mask)
+            .bitset_bytes(&self.empty_sky_mask)
+            .bitset_bytes(&self.empty_block_mask)
             .array_of(&self.sky_arrays, |w, a| {
                 w.byte_array(a);
             })
@@ -731,7 +768,11 @@ pub enum VecDelta {
         dz: i16,
     },
     /// At least one step.
-    Stepped(Vec<DeltaStep>),
+    Stepped {
+        steps: Vec<DeltaStep>,
+        /// Sent since 779, before the steps (false before).
+        start_immediately: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -747,9 +788,11 @@ impl VecDelta {
     pub fn total(&self) -> Vec3 {
         let (x, y, z) = match self {
             VecDelta::Linear { dx, dy, dz } => (*dx as f64, *dy as f64, *dz as f64),
-            VecDelta::Stepped(steps) => steps.iter().fold((0.0, 0.0, 0.0), |(x, y, z), s| {
-                (x + s.dx as f64, y + s.dy as f64, z + s.dz as f64)
-            }),
+            VecDelta::Stepped { steps, .. } => {
+                steps.iter().fold((0.0, 0.0, 0.0), |(x, y, z), s| {
+                    (x + s.dx as f64, y + s.dy as f64, z + s.dz as f64)
+                })
+            }
         };
         Vec3::new(x / 4096.0, y / 4096.0, z / 4096.0)
     }
@@ -757,7 +800,7 @@ impl VecDelta {
     fn step_count(&self) -> usize {
         match self {
             VecDelta::Linear { .. } => 0,
-            VecDelta::Stepped(s) => s.len(),
+            VecDelta::Stepped { steps, .. } => steps.len(),
         }
     }
 
@@ -779,6 +822,7 @@ impl VecDelta {
                     remaining: r.remaining(),
                 });
             }
+            let start_immediately = r.version().since(STEPPED_PATH_FLAG) && r.bool()?;
             let mut v = Vec::with_capacity(steps);
             for _ in 0..steps {
                 v.push(DeltaStep {
@@ -788,7 +832,10 @@ impl VecDelta {
                     dz: r.i16()?,
                 });
             }
-            VecDelta::Stepped(v)
+            VecDelta::Stepped {
+                steps: v,
+                start_immediately,
+            }
         };
         Ok((delta, on_ground))
     }
@@ -799,7 +846,13 @@ impl VecDelta {
             VecDelta::Linear { dx, dy, dz } => {
                 w.i16(*dx).i16(*dy).i16(*dz);
             }
-            VecDelta::Stepped(steps) => {
+            VecDelta::Stepped {
+                steps,
+                start_immediately,
+            } => {
+                if w.version().since(STEPPED_PATH_FLAG) {
+                    w.bool(*start_immediately);
+                }
                 for s in steps {
                     w.varint(s.tick_offset).i16(s.dx).i16(s.dy).i16(s.dz);
                 }
@@ -1831,6 +1884,80 @@ mod tests {
     use crate::packets::test_util::round_trip;
     use nbt::Value as N;
 
+    fn hex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// An `entity_position_sync` with a stepped path from a vanilla 26.4.1 server: the path's
+    /// `start_immediately` follows the steps, and the head yaw follows the pitch.
+    #[test]
+    fn entity_position_sync_779() {
+        let v = crate::version::by_protocol(779).unwrap();
+        let p = hex(
+            "24d4020101c01a000000000000c04e0000000000003fe00000000000000300\
+             00000000c1868e304220000001",
+        );
+        let s = EntityPositionSync::decode_for(v, &p).unwrap();
+        assert_eq!(s.entity_id, 340);
+        assert_eq!(
+            s.path,
+            PositionPath::Stepped {
+                steps: vec![PositionStep {
+                    position: Vec3::new(-6.5, -60.0, 0.5),
+                    tick_offset: 3,
+                }],
+                start_immediately: false,
+            }
+        );
+        assert_eq!((s.yaw, s.pitch, s.head_yaw), (0.0, -16.819427, 40.0));
+        assert!(s.on_ground);
+        assert_eq!(s.encode_for(v).unwrap(), p);
+
+        // Stepped move-entity deltas: the flag precedes the steps.
+        let m = MoveEntityPos {
+            entity_id: 1,
+            delta: VecDelta::Stepped {
+                steps: vec![DeltaStep {
+                    tick_offset: 1,
+                    dx: 2,
+                    dy: 3,
+                    dz: 4,
+                }],
+                start_immediately: true,
+            },
+            on_ground: false,
+        };
+        let bytes = m.encode_for(v).unwrap();
+        assert_eq!(&bytes[bytes.len() - 8..], &[1, 1, 0, 2, 0, 3, 0, 4]);
+        assert_eq!(MoveEntityPos::decode_for(v, &bytes).unwrap(), m);
+        assert_eq!(m.encode().len(), bytes.len() - 1, "no flag in 777");
+    }
+
+    /// The `login` a vanilla 26.4.1 server sent (offline mode, flat world, 2026-12-20).
+    #[test]
+    fn login_779_has_no_seed_or_debug_flag() {
+        let v = crate::version::by_protocol(779).unwrap();
+        let p = hex(
+            "33000001780003136d696e6563726166743a6f766572776f726c64116d696e6563726166743a746865\
+             5f656e64146d696e6563726166743a7468655f6e6574686572140a0a00010000136d696e656372616674\
+             3a6f766572776f726c640100010000c1ffffff0f0000",
+        );
+        let l = Login::decode_for(v, &p).unwrap();
+        assert_eq!(l.entity_id, 0x178);
+        assert_eq!(l.spawn.dimension_name, "minecraft:overworld");
+        assert_eq!((l.spawn.game_mode, l.spawn.previous_game_mode), (1, None));
+        assert!(l.spawn.is_flat);
+        assert_eq!(l.spawn.sea_level, -63);
+        assert_eq!(l.encode_for(v).unwrap(), p);
+        // The 777 layout reads past the end.
+        let mut old = p.clone();
+        old[0] = Login::ID as u8;
+        assert!(Login::decode(&old).is_err());
+    }
+
     fn spawn() -> SpawnInfo {
         SpawnInfo {
             dimension_type: 0,
@@ -1912,22 +2039,27 @@ mod tests {
             path: PositionPath::Linear(Vec3::new(1.0, 2.0, 3.0)),
             yaw: 90.0,
             pitch: -10.0,
+            head_yaw: 0.0,
             on_ground: true,
         });
         round_trip(&EntityPositionSync {
             entity_id: 3,
-            path: PositionPath::Stepped(vec![
-                PositionStep {
-                    position: Vec3::new(1.0, 2.0, 3.0),
-                    tick_offset: 0,
-                },
-                PositionStep {
-                    position: Vec3::new(1.5, 2.0, 3.0),
-                    tick_offset: 1,
-                },
-            ]),
+            path: PositionPath::Stepped {
+                steps: vec![
+                    PositionStep {
+                        position: Vec3::new(1.0, 2.0, 3.0),
+                        tick_offset: 0,
+                    },
+                    PositionStep {
+                        position: Vec3::new(1.5, 2.0, 3.0),
+                        tick_offset: 1,
+                    },
+                ],
+                start_immediately: false,
+            },
             yaw: 0.0,
             pitch: 0.0,
+            head_yaw: 0.0,
             on_ground: false,
         });
         round_trip(&ForgetLevelChunk {
@@ -1987,20 +2119,23 @@ mod tests {
         });
         round_trip(&MoveEntityPos {
             entity_id: 1,
-            delta: VecDelta::Stepped(vec![
-                DeltaStep {
-                    tick_offset: 0,
-                    dx: 1,
-                    dy: 2,
-                    dz: 3,
-                },
-                DeltaStep {
-                    tick_offset: 2,
-                    dx: -1,
-                    dy: -2,
-                    dz: -3,
-                },
-            ]),
+            delta: VecDelta::Stepped {
+                steps: vec![
+                    DeltaStep {
+                        tick_offset: 0,
+                        dx: 1,
+                        dy: 2,
+                        dz: 3,
+                    },
+                    DeltaStep {
+                        tick_offset: 2,
+                        dx: -1,
+                        dy: -2,
+                        dz: -3,
+                    },
+                ],
+                start_immediately: false,
+            },
             on_ground: false,
         });
         round_trip(&MoveEntityPosRot {

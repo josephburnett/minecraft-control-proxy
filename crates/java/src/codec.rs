@@ -373,6 +373,20 @@ impl<'a> Reader<'a> {
         (0..n).map(|_| self.u64()).collect()
     }
 
+    /// BitSet as `ByteBufCodecs.BIT_SET` writes it (light masks): a VarInt-prefixed byte array
+    /// (`BitSet.toByteArray`, little-endian), returned as longs like [`Reader::bitset`].
+    pub fn bitset_bytes(&mut self) -> Result<Vec<u64>> {
+        let bytes = self.byte_array(usize::MAX)?;
+        Ok(bytes
+            .chunks(8)
+            .map(|c| {
+                let mut b = [0u8; 8];
+                b[..c.len()].copy_from_slice(c);
+                u64::from_le_bytes(b)
+            })
+            .collect())
+    }
+
     /// Fixed BitSet of `bits` bits: `ceil(bits / 8)` bytes.
     pub fn fixed_bitset(&mut self, bits: usize) -> Result<Vec<u8>> {
         Ok(self.bytes(bits.div_ceil(8))?.to_vec())
@@ -402,21 +416,48 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Appending writer.
-#[derive(Debug, Clone, Default)]
+/// Appending writer. Like [`Reader`], it carries the version whose layouts it writes.
+#[derive(Debug, Clone)]
 pub struct Writer {
     pub buf: Vec<u8>,
+    version: &'static Version,
+}
+
+impl Default for Writer {
+    fn default() -> Writer {
+        Writer::from_vec(Vec::new())
+    }
 }
 
 impl Writer {
+    /// A writer for [`crate::version::oldest`].
     pub fn new() -> Writer {
         Writer::default()
     }
 
     pub fn with_capacity(n: usize) -> Writer {
+        Writer::from_vec(Vec::with_capacity(n))
+    }
+
+    /// Append to `buf`, for [`crate::version::oldest`].
+    pub fn from_vec(buf: Vec<u8>) -> Writer {
+        Writer {
+            buf,
+            version: crate::version::oldest(),
+        }
+    }
+
+    /// A writer for `version`'s layouts.
+    pub fn with_version(n: usize, version: &'static Version) -> Writer {
         Writer {
             buf: Vec::with_capacity(n),
+            version,
         }
+    }
+
+    /// The version this writer encodes for.
+    pub fn version(&self) -> &'static Version {
+        self.version
     }
 
     pub fn into_inner(self) -> Vec<u8> {
@@ -532,6 +573,16 @@ impl Writer {
             self.u64(*l);
         }
         self
+    }
+
+    /// BitSet in the `ByteBufCodecs.BIT_SET` form (see [`Reader::bitset_bytes`]): little-endian
+    /// bytes without trailing zero bytes, as `BitSet.toByteArray` produces.
+    pub fn bitset_bytes(&mut self, longs: &[u64]) -> &mut Self {
+        let mut bytes: Vec<u8> = longs.iter().flat_map(|l| l.to_le_bytes()).collect();
+        while bytes.last() == Some(&0) {
+            bytes.pop();
+        }
+        self.byte_array(&bytes)
     }
 
     /// Fixed BitSet bytes, padded or truncated to `ceil(bits / 8)`.
@@ -755,5 +806,25 @@ mod tests {
         assert_eq!(degrees_to_angle(90.0), 64);
         assert_eq!(degrees_to_angle(-90.0), 192);
         assert_eq!(degrees_to_angle(360.0), 0);
+    }
+
+    #[test]
+    fn byte_array_bitsets() {
+        // Light masks of a 26.4.1 chunk: sky 0b110, block 0b10, empty sky 0b1, empty block 0b101.
+        let wire = [1u8, 6, 1, 2, 1, 1, 1, 5, 0];
+        let mut r = Reader::new(&wire);
+        let masks: Vec<Vec<u64>> = (0..5).map(|_| r.bitset_bytes().unwrap()).collect();
+        assert_eq!(masks, vec![vec![6], vec![2], vec![1], vec![5], vec![]]);
+        let mut w = Writer::new();
+        for m in &masks {
+            w.bitset_bytes(m);
+        }
+        assert_eq!(w.buf, wire);
+        let mut w = Writer::new();
+        w.bitset_bytes(&[1 << 63, 0x1ff]);
+        let mut r = Reader::new(&w.buf);
+        assert_eq!(r.byte_array(64).unwrap().len(), 10);
+        let mut r = Reader::new(&w.buf);
+        assert_eq!(r.bitset_bytes().unwrap(), vec![1 << 63, 0x1ff]);
     }
 }

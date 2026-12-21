@@ -78,5 +78,8 @@ rustfmt --edition 2024 <path to crates/java>/src/packet_ids.rs <path to crates/j
 ```
 
 A new version also needs: its data directory committed, the version name in the tests that list the
-supported versions (`src/version.rs`), and a check of the packet layouts the observer decodes (see
-the live tests in `src/live_tests.rs`), since only ids and registries are data-driven.
+supported versions (`src/version.rs`), and a check of the packet layouts the observer decodes, since
+only ids and registries are data-driven. `live_observe_direct` in `src/live_tests.rs` logs a test bot
+straight into an offline server of that version (`MCBRIDGE_JAVA_PROTOCOL=<n>`), feeds every watched
+packet to the observer and lists the ones that fail to decode (`MCBRIDGE_JAVA_DUMP=<dir>` saves them).
+Layouts that differ by version branch on `Version::since(<protocol>)` in `src/packets/`.

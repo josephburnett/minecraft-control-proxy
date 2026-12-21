@@ -117,6 +117,13 @@ impl Version {
         self.lang.get_or_init(|| Lang::parse(self.src.lang))
     }
 
+    /// Whether this is protocol `protocol` or later: packet layouts that changed in a release
+    /// branch on this (`v.since(779)`).
+    #[inline]
+    pub fn since(&self, protocol: i32) -> bool {
+        self.src.protocol >= protocol
+    }
+
     /// Internal id of a wire id, `-1` when the version has no such packet.
     #[inline]
     pub fn internal_id(&self, space: Space, wire: i32) -> i32 {

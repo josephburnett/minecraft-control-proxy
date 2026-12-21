@@ -5,7 +5,7 @@
 //! server's version.
 
 use crate::actions::Actions;
-use crate::observe::Observer;
+use crate::observe::{Dir, Observer};
 use crate::relay::{self, PhaseCell};
 use crate::session::{self, ClientAuth, Identity, Leg, UpstreamTarget};
 use crate::testbot::Bot;
@@ -349,4 +349,165 @@ async fn live_chain_through_proxy() {
     assert!(again.is_some(), "second session reaches play");
     bot_run.abort();
     eprintln!("decode errors: {}", proxy.observer().decode_errors());
+}
+
+/// Why a watched packet did not decode (the observer only counts failures).
+fn explain(v: &'static crate::version::Version, id: i32, p: &[u8]) -> String {
+    use crate::packets::ids::play::clientbound as cb;
+    use crate::packets::{Packet, play};
+    let head = &p[..p.len().min(96)];
+    let err = match id {
+        cb::LOGIN => play::Login::decode_for(v, p).err().map(|e| e.to_string()),
+        cb::LEVEL_CHUNK_WITH_LIGHT => match play::LevelChunkWithLight::decode_for(v, p) {
+            Err(e) => Some(e.to_string()),
+            Ok(c) => {
+                let dt =
+                    crate::packets::config::DimensionType::vanilla("minecraft:overworld").unwrap();
+                crate::chunk::decode_sections(v.blocks(), &c.data, &dt)
+                    .err()
+                    .map(|e| format!("chunk ({}, {}) sections: {e}", c.chunk_x, c.chunk_z))
+            }
+        },
+        _ => None,
+    };
+    format!(
+        "{} ({} bytes, starts {head:02x?})",
+        err.unwrap_or_else(|| "decoded here; failure is in the observer".into()),
+        p.len()
+    )
+}
+
+/// Bot straight to the server (no proxy session code): every watched packet the server sends is
+/// observed with the bot's version, and decode failures are counted by packet. The bot runs a
+/// few commands so that chat, block, entity, inventory and time packets occur. Useful to check a
+/// new version's packet layouts before its login is wired into the session.
+#[tokio::test]
+#[ignore]
+async fn live_observe_direct() {
+    let _serial = LIVE.lock().await;
+    let Some(addr) = server() else { return };
+    let (host, port) = crate::resolve::resolve_address(&addr).await.unwrap();
+    let stream = tokio::net::TcpStream::connect((host.as_str(), port))
+        .await
+        .unwrap();
+    let mut bot = Bot::new(Leg::tcp(stream, "server"));
+    let f = bot
+        .login("mcbridge", "localhost", port, protocol())
+        .await
+        .unwrap();
+    let v = bot.leg.version;
+    eprintln!("logged in as {} with {v:?}", f.profile.name);
+
+    let snapshot = Arc::new(SnapshotStore::new(mccore::Edition::Java));
+    let world = Arc::new(World::new());
+    let events = Arc::new(EventLog::new(100_000));
+    let observer = Observer::new(snapshot.clone(), world.clone(), events.clone());
+    observer.set_profile(f.profile.uuid, &f.profile.name);
+
+    let commands = [
+        "gamemode creative",
+        "time set 1000",
+        "say hello",
+        "setblock ~ ~-1 ~ gold_block",
+        "setblock ~ ~-1 ~ stone",
+        "fill ~1 ~-1 ~1 ~3 ~-1 ~3 gold_block",
+        "fill ~1 ~-1 ~1 ~3 ~-1 ~3 dirt",
+        "summon minecraft:pig ~2 ~ ~2",
+        "give @s minecraft:diamond_sword[minecraft:damage=5] 1",
+        "give @s minecraft:oak_planks 32",
+        "item replace entity @s hotbar.1 with minecraft:stone 5",
+        "title @s title {\"text\":\"hi\"}",
+        "kill @e[type=minecraft:pig]",
+        "nosuchcommand",
+    ];
+    let mut ok: std::collections::BTreeMap<String, u64> = Default::default();
+    let mut failed: std::collections::BTreeMap<String, u64> = Default::default();
+    let mut next_cmd = 0;
+    let mut play_since: Option<Instant> = None;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline {
+        let (phase, p) = match bot.next().await {
+            Ok(x) => x,
+            Err(e) => panic!("bot: {e}"),
+        };
+        let id = bot.leg.version.internal_id(
+            crate::packets::Space::new(phase, Dir::Clientbound),
+            crate::packets::packet_id(&p).unwrap_or(-1),
+        );
+        if Observer::watches(Dir::Clientbound, phase, id) {
+            let name = crate::packets::packet_name(phase, Dir::Clientbound, id)
+                .unwrap_or("?")
+                .to_string();
+            let before = observer.decode_errors();
+            observer.observe(v, Dir::Clientbound, phase, &p);
+            if observer.decode_errors() > before {
+                if !failed.contains_key(&name) {
+                    eprintln!("{name}: {}", explain(v, id, &p));
+                }
+                if let Ok(dir) = std::env::var("MCBRIDGE_JAVA_DUMP") {
+                    let n = failed.get(&name).copied().unwrap_or(0);
+                    let file = format!("{dir}/{}-{n}.bin", name.replace(':', "_"));
+                    std::fs::write(file, &p).unwrap();
+                }
+                *failed.entry(name).or_default() += 1;
+            } else {
+                *ok.entry(name).or_default() += 1;
+            }
+        }
+        if bot.leg.phase == crate::session::Phase::Play && bot.position.is_some() {
+            let since = *play_since.get_or_insert_with(Instant::now);
+            // One command every 500 ms after 2 s in play; stop 3 s after the last one.
+            let due = Duration::from_millis(2000 + 500 * next_cmd as u64);
+            if next_cmd < commands.len() && since.elapsed() >= due {
+                let cmd = crate::packets::play::ChatCommand {
+                    command: commands[next_cmd].into(),
+                };
+                bot.leg.send_packet(&cmd).await.unwrap();
+                next_cmd += 1;
+            }
+            if next_cmd == commands.len() && since.elapsed() >= due + Duration::from_secs(3) {
+                break;
+            }
+        }
+    }
+    let s = snapshot.get();
+    eprintln!(
+        "{v:?}: status {:?} pos {:?} mode {:?} time {:?} health {:?} players {} entities {} \
+         inventory {:?} chunks {}",
+        s.status,
+        s.position,
+        s.game_mode,
+        s.world_time,
+        s.health,
+        s.players.len(),
+        s.entities.len(),
+        s.inventory,
+        world.loaded_chunks(&s.dimension).len(),
+    );
+    let messages: Vec<String> = events
+        .since(0, 100_000)
+        .into_iter()
+        .filter_map(|e| match e.event {
+            mccore::Event::Message { message, .. } => Some(message),
+            _ => None,
+        })
+        .collect();
+    eprintln!("messages: {messages:?}");
+    let blocks: std::collections::BTreeSet<String> = events
+        .since(0, 100_000)
+        .into_iter()
+        .filter_map(|e| match e.event {
+            mccore::Event::BlockChanged { block, .. } => Some(block.to_string()),
+            _ => None,
+        })
+        .collect();
+    let kinds: std::collections::BTreeSet<String> =
+        s.entities.iter().map(|e| e.kind.clone()).collect();
+    eprintln!("block changes: {blocks:?}");
+    eprintln!("entity kinds: {kinds:?}");
+    assert!(blocks.contains("minecraft:gold_block"), "block ids resolve");
+    eprintln!("decoded: {ok:?}");
+    eprintln!("FAILED: {failed:?}");
+    assert_eq!(next_cmd, commands.len(), "every command sent");
+    assert!(failed.is_empty(), "decode failures in {v:?}: {failed:?}");
 }

@@ -1480,20 +1480,23 @@ mod tests {
         // 26.x stepped deltas: the total of all steps.
         t.cb(MoveEntityPosRot {
             entity_id: 7,
-            delta: VecDelta::Stepped(vec![
-                DeltaStep {
-                    tick_offset: 0,
-                    dx: 2048,
-                    dy: 0,
-                    dz: 0,
-                },
-                DeltaStep {
-                    tick_offset: 1,
-                    dx: 2048,
-                    dy: 4096,
-                    dz: 0,
-                },
-            ]),
+            delta: VecDelta::Stepped {
+                steps: vec![
+                    DeltaStep {
+                        tick_offset: 0,
+                        dx: 2048,
+                        dy: 0,
+                        dz: 0,
+                    },
+                    DeltaStep {
+                        tick_offset: 1,
+                        dx: 2048,
+                        dy: 4096,
+                        dz: 0,
+                    },
+                ],
+                start_immediately: false,
+            },
             on_ground: false,
             yaw: 0,
             pitch: 0,
@@ -1524,18 +1527,22 @@ mod tests {
         assert_eq!(pos(7), Vec3::new(101.0, 70.0, 99.0));
         t.cb(EntityPositionSync {
             entity_id: 8,
-            path: PositionPath::Stepped(vec![
-                PositionStep {
-                    position: Vec3::new(6.0, 64.0, 5.0),
-                    tick_offset: 0,
-                },
-                PositionStep {
-                    position: Vec3::new(7.0, 64.0, 5.0),
-                    tick_offset: 1,
-                },
-            ]),
+            path: PositionPath::Stepped {
+                steps: vec![
+                    PositionStep {
+                        position: Vec3::new(6.0, 64.0, 5.0),
+                        tick_offset: 0,
+                    },
+                    PositionStep {
+                        position: Vec3::new(7.0, 64.0, 5.0),
+                        tick_offset: 1,
+                    },
+                ],
+                start_immediately: false,
+            },
             yaw: 0.0,
             pitch: 0.0,
+            head_yaw: 0.0,
             on_ground: true,
         }
         .encode());

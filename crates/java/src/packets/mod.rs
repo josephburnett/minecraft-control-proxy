@@ -93,15 +93,15 @@ pub trait Packet: Sized {
         Self::decode_body(&mut r)
     }
 
-    /// Encode with `v`'s wire id. Fails when `v` has no such packet.
-    fn encode_for(&self, v: &Version) -> Result<Vec<u8>> {
+    /// Encode with `v`'s wire id and layouts. Fails when `v` has no such packet.
+    fn encode_for(&self, v: &'static Version) -> Result<Vec<u8>> {
         let Some(wire) = v.wire_id(Self::SPACE, Self::ID) else {
             return Err(Error::NotInVersion {
                 packet: internal_name(Self::SPACE, Self::ID).unwrap_or("?"),
                 version: v.name(),
             });
         };
-        let mut w = Writer::with_capacity(32);
+        let mut w = Writer::with_version(32, v);
         w.varint(wire);
         self.encode_body(&mut w);
         Ok(w.into_inner())

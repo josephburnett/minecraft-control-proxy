@@ -468,10 +468,13 @@ where
                     other,
                 )
                 .unwrap_or("unknown");
-                return Err(Error::Protocol(format!(
-                    "unexpected login packet {wire:#x} ({name}) from upstream ({})",
+                let msg = format!(
+                    "mcbridge cannot complete the {} login yet: unexpected login packet \
+                     {wire:#x} ({name}) from the server",
                     v.name()
-                )));
+                );
+                refuse(&mut client.leg, &msg).await;
+                return Err(Error::Protocol(msg));
             }
         }
     }

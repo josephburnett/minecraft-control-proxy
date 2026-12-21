@@ -82,9 +82,7 @@ pub fn encode_frame(packet: &[u8], threshold: Option<usize>) -> Vec<u8> {
 
 /// Like [`encode_frame`], appending to `out`.
 pub fn encode_frame_into(packet: &[u8], threshold: Option<usize>, out: &mut Vec<u8>) {
-    let mut w = Writer {
-        buf: std::mem::take(out),
-    };
+    let mut w = Writer::from_vec(std::mem::take(out));
     match threshold {
         None => {
             w.length(packet.len());
