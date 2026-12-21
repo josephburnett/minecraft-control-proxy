@@ -343,7 +343,7 @@ fn specs() -> Vec<ToolSpec> {
     vec![
         spec(
             "status",
-            "Connection state of every proxy (or just `target`): status (waiting_for_client, connecting, connected, disconnected), player name and id, position, rotation, dimension, health, game mode, world time, server, players, entities, inventory, plus notes such as auth_required, and unsupported_version when the game client is newer than the proxy's data (playing works, tools are off).",
+            "Connection state of every proxy (or just `target`): status (waiting_for_client, connecting, connected, disconnected), player name and id, position, rotation, dimension, health, game mode, world time, server, players, entity_count (the `entities` tool lists them), inventory, plus notes such as auth_required, and unsupported_version when the game client is newer than the proxy's data (playing works, tools are off).",
             object(Map::new(), &[]),
         ),
         spec(
@@ -592,7 +592,11 @@ impl Tools {
             .map(|b| {
                 let mut m = Map::new();
                 m.insert("name".into(), json!(b.name()));
-                if let Value::Object(snap) = to_value(&b.snapshot()) {
+                if let Value::Object(mut snap) = to_value(&b.snapshot()) {
+                    // A busy world tracks hundreds of entities; `entities` lists them.
+                    if let Some(Value::Array(list)) = snap.remove("entities") {
+                        snap.insert("entity_count".into(), json!(list.len()));
+                    }
                     m.extend(snap);
                 }
                 if let Some(n) = notes.get(b.name()) {
@@ -1147,12 +1151,22 @@ mod tests {
     async fn status_lists_all_with_notes() {
         let a = Arc::new(MockBackend::new("a", Edition::Bedrock));
         let b = Arc::new(MockBackend::new("b", Edition::Java).with_status(Status::Connected));
-        b.update_snapshot(|s| s.player_name = Some("Steve".into()));
+        b.update_snapshot(|s| {
+            s.player_name = Some("Steve".into());
+            s.entities = vec![crate::Entity {
+                id: 7,
+                kind: "minecraft:zombie".into(),
+                name: None,
+                position: Vec3::new(0.0, 0.0, 0.0),
+            }];
+        });
         let t = tools(vec![a, b]);
         t.set_note("a", "auth_required", json!(true));
         let v = t.call("status", json!({})).await.unwrap();
         let arr = v.as_array().unwrap();
         assert_eq!(arr.len(), 2);
+        assert_eq!(arr[1]["entity_count"], 1);
+        assert!(arr[1].get("entities").is_none());
         assert_eq!(arr[0]["name"], "a");
         assert_eq!(arr[0]["auth_required"], true);
         assert_eq!(arr[0]["status"], "waiting_for_client");
