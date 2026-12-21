@@ -11,3 +11,6 @@ mcbridge.json
 # Integration test server data
 /test/data/
 __pycache__/
+
+# Claude Code agent worktrees
+/.claude/worktrees/
