@@ -354,6 +354,206 @@ async fn live_chain_through_proxy() {
     eprintln!("decode errors: {}", proxy.observer().decode_errors());
 }
 
+/// The structure tools end to end through the proxy: `build` a small hut beside the player
+/// (quietly: the game client must not see its feedback, while an ordinary `run_commands` line
+/// still reaches it), `structure_save` it, `structure_paste` it rotated 90 degrees elsewhere,
+/// and check the pasted blocks and their rotated states in the world model. Also one
+/// `heightmap` over the site.
+#[tokio::test]
+#[ignore]
+async fn live_structures_through_proxy() {
+    use mccore::tools::Tools;
+    use serde_json::json;
+    let _serial = LIVE.lock().await;
+    let Some(addr) = server() else { return };
+    let config = Config {
+        name: "java-test".into(),
+        listen: "127.0.0.1:0".parse().unwrap(),
+        upstream: UpstreamConfig::Address(addr.clone()),
+        online_mode: false,
+        allow_identities: vec![],
+        offline: true,
+    };
+    let proxy = Proxy::start(config, None).await.unwrap();
+    let listen = proxy.local_addr();
+    let stream = tokio::net::TcpStream::connect(listen).await.unwrap();
+    let mut bot = Bot::new(Leg::tcp(stream, "proxy"));
+    bot.login("mcbridge", "localhost", listen.port(), protocol())
+        .await
+        .unwrap();
+    // The bot records the translation key (or text) of every system_chat it receives.
+    let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let seen2 = seen.clone();
+    let bot_run = tokio::spawn(async move {
+        use crate::packets::Packet;
+        loop {
+            let Ok((phase, p)) = bot.next().await else {
+                return;
+            };
+            let v = bot.leg.version;
+            let id = v.internal_id(
+                crate::packets::Space::new(phase, Dir::Clientbound),
+                crate::packets::packet_id(&p).unwrap_or(-1),
+            );
+            if phase == crate::session::Phase::Play
+                && id == crate::packets::ids::play::clientbound::SYSTEM_CHAT
+                && let Ok(c) = crate::packets::play::SystemChat::decode_for(v, &p)
+            {
+                let k = crate::observe::text_key(&c.content.0)
+                    .unwrap_or_else(|| c.content.plain_in(v.lang()));
+                seen2.lock().unwrap().push(k);
+            }
+        }
+    });
+    let connected = wait_for(Duration::from_secs(10), || {
+        (proxy.snapshot().status == mccore::Status::Connected).then_some(())
+    })
+    .await;
+    assert!(connected.is_some());
+    let world = proxy.world();
+    let (below, _) = wait_ground(&|| proxy.snapshot(), &world, Duration::from_secs(20))
+        .await
+        .expect("chunk under the player loaded");
+    let dir = std::env::temp_dir().join(format!("mcbridge-live-structures-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let tools = Tools::new(vec![proxy.clone() as Arc<dyn Backend>]).with_structures_dir(&dir);
+    let call = async |name: &str, args: serde_json::Value| {
+        let t = Instant::now();
+        let r = tools.call(name, args).await;
+        eprintln!("{name}: {} ms", t.elapsed().as_millis());
+        r.unwrap_or_else(|e| panic!("{name}: {e}"))
+    };
+    let pos = |x: i32, y: i32, z: i32| json!({"x": x, "y": y, "z": z});
+
+    // The hut: 4x3 floor at the ground level 3 blocks east of the player, a door on the north
+    // edge, a furnace facing north, east-facing stairs, a torch, a fence, glass on top.
+    let (gx, gy, gz) = (below.x + 3, below.y, below.z + 3);
+    let at = |dx: i32, dy: i32, dz: i32| pos(gx + dx, gy + dy, gz + dz);
+    let b = |dx, dy, dz, block: &str| json!({"pos": at(dx, dy, dz), "block": block});
+    // Clear the site (vanilla reports "No blocks were filled" as a failure when it is clear).
+    call(
+        "build",
+        json!({"shapes": [{"shape": "box", "from": at(0, 0, 0), "to": at(3, 3, 2), "block": "air"}]}),
+    )
+    .await;
+    let shapes = json!([
+        {"shape": "box", "from": at(0, 0, 0), "to": at(3, 0, 2), "block": "stone"},
+        {"shape": "blocks", "blocks": [
+            b(0, 1, 2, "furnace[facing=north]"),
+            b(3, 1, 2, "oak_stairs[facing=east,half=bottom,shape=straight]"),
+            b(2, 1, 2, "torch"),
+            b(1, 1, 0, "oak_door[facing=north,half=lower,hinge=left]"),
+            b(1, 2, 0, "oak_door[facing=north,half=upper,hinge=left]"),
+            b(3, 1, 0, "oak_fence"),
+            b(0, 2, 2, "glass"),
+        ]}
+    ]);
+    let before = seen.lock().unwrap().len();
+    let v = call("build", json!({"shapes": shapes, "verify": true})).await;
+    eprintln!("build: {}", v);
+    assert_eq!(v["failed"], 0, "{v}");
+    assert_eq!(v["verify"]["mismatched"], 0, "{v}");
+    let ran = v["commands_run"].as_u64().unwrap() as usize;
+    assert_eq!(
+        v["feedback_withheld"].as_u64().unwrap() as usize,
+        ran,
+        "{v}"
+    );
+    // An ordinary command's feedback still reaches the client.
+    let r = call(
+        "run_commands",
+        json!({"commands": [format!("setblock {} {} {} gold_block", gx + 3, gy + 3, gz + 2)]}),
+    )
+    .await;
+    assert_eq!(r["results"][0]["success"], true, "{r}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let got: Vec<String> = seen.lock().unwrap()[before..].to_vec();
+    eprintln!("client saw: {got:?}");
+    assert_eq!(
+        got.iter()
+            .filter(|k| k.starts_with("commands.fill") || k.starts_with("commands.setblock"))
+            .count(),
+        1,
+        "only the non-quiet setblock line reached the client: {got:?}"
+    );
+
+    // Save, list, and paste rotated 90 degrees 12 blocks further east.
+    let v = call(
+        "structure_save",
+        json!({"name": "live hut", "from": at(0, 0, 0), "to": at(3, 2, 2), "overwrite": true}),
+    )
+    .await;
+    eprintln!("save: {v}");
+    assert_eq!(v["size"], json!([4, 3, 3]));
+    assert_eq!(v["blocks"], 12 + 7);
+    assert!(v["data_version"].as_i64().unwrap() > 0);
+    let v = call("structure_list", json!({})).await;
+    assert_eq!(v["structures"][0]["name"], "live hut");
+
+    let (px, py, pz) = (gx + 12, gy, gz);
+    let args =
+        json!({"name": "live hut", "position": pos(px, py, pz), "rotate": 90, "verify": true});
+    let mut dry = args.clone();
+    dry["dry_run"] = json!(true);
+    let v = call("structure_paste", dry).await;
+    eprintln!("paste plan: {}", v["commands"]);
+    assert_eq!(v["to"], pos(px + 2, py + 2, pz + 3));
+    // Clear the target first so earlier runs do not matter.
+    call(
+        "build",
+        json!({"shapes": [{"shape": "box", "from": pos(px, py, pz), "to": pos(px + 2, py + 3, pz + 3), "block": "air"}]}),
+    )
+    .await;
+    let before = seen.lock().unwrap().len();
+    let v = call("structure_paste", args).await;
+    eprintln!("paste: {v}");
+    assert_eq!(v["failed"], 0, "{v}");
+    assert_eq!(v["verify"]["mismatched"], 0, "{v}");
+    assert_eq!(v["verify"]["unknown"], 0, "{v}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let leaked: Vec<String> = seen.lock().unwrap()[before..].to_vec();
+    assert!(
+        leaked.is_empty(),
+        "paste feedback reached the client: {leaked:?}"
+    );
+
+    // Rotating 90 clockwise maps (dx, dz) in a 4x3 footprint to (2 - dz, dx).
+    let d = proxy.snapshot().dimension;
+    let get = |dx: i32, dy: i32, dz: i32| {
+        world
+            .block_at(&d, BlockPos::new(px + 2 - dz, py + dy, pz + dx))
+            .unwrap_or_else(|| panic!("loaded at {dx} {dy} {dz}"))
+    };
+    let furnace = get(0, 1, 2);
+    assert_eq!(furnace.name, "minecraft:furnace");
+    assert_eq!(furnace.properties["facing"], "east");
+    let stairs = get(3, 1, 2);
+    assert_eq!(stairs.properties["facing"], "south");
+    let lower = get(1, 1, 0);
+    let upper = get(1, 2, 0);
+    assert_eq!(lower.name, "minecraft:oak_door", "{lower}");
+    assert_eq!(lower.properties["facing"], "east");
+    assert_eq!(lower.properties["half"], "lower");
+    assert_eq!(upper.properties["half"], "upper");
+    assert_eq!(get(2, 1, 2).name, "minecraft:torch");
+    let fence = get(3, 1, 0);
+    assert_eq!(fence.name, "minecraft:oak_fence");
+    assert_eq!(get(0, 2, 2).name, "minecraft:glass");
+    assert_eq!(get(2, 0, 1).name, "minecraft:stone");
+
+    // One heightmap over both sites.
+    let v = call(
+        "blocks",
+        json!({"query": "heightmap", "from": {"x": gx, "z": gz}, "to": {"x": px + 3, "z": pz + 3}}),
+    )
+    .await;
+    eprintln!("heightmap: {}", v["rows"]);
+    assert_eq!(v["unloaded"], 0, "{v}");
+    assert!(v["max"].as_i64().unwrap() >= (gy + 2) as i64, "{v}");
+    let _ = std::fs::remove_dir_all(&dir);
+    bot_run.abort();
+}
+
 /// Prints the proxy's log to stderr for one test (`MCBRIDGE_TEST_LOG=debug`).
 pub(crate) struct StderrLog;
 
