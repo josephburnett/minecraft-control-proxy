@@ -82,6 +82,8 @@ struct State {
     pitch: f32,
     health: Option<f32>,
     day_time: Option<i64>,
+    /// World age, time and rate of the day clock when the server last stated it.
+    clock_base: Option<(i64, i64, f32)>,
     learned: Learned,
 }
 
@@ -383,8 +385,12 @@ impl Observer {
                 // The server sends every world clock. The day clock of the player's
                 // dimension is the one named like the dimension, else the overworld's (the
                 // nether has none of its own); without the registry, the first.
+                //
+                // A server may state the clocks only when they change (Paper behind
+                // ViaVersion states them once, at join) and send just the world age after
+                // that; the game client then advances each clock by its rate, and so do we.
                 let time = {
-                    let st = lock(&self.state);
+                    let mut st = lock(&self.state);
                     let named = |name: &str| {
                         let id = st.world_clocks.iter().position(|c| c == name)?;
                         t.clocks.iter().find(|c| c.clock_id as usize == id)
@@ -394,10 +400,17 @@ impl Observer {
                         .as_deref()
                         .and_then(named)
                         .or_else(|| named("minecraft:overworld"))
-                        .or(t.clocks.first());
-                    match clock {
-                        Some(c) => c.time,
-                        None => return Ok(()),
+                        .or(t.clocks.first())
+                        .copied();
+                    match (clock, st.clock_base) {
+                        (Some(c), _) => {
+                            st.clock_base = Some((t.world_age, c.time, c.rate));
+                            c.time
+                        }
+                        (None, Some((age, time, rate))) => {
+                            time + ((t.world_age - age) as f64 * rate as f64).round() as i64
+                        }
+                        (None, None) => return Ok(()),
                     }
                 };
                 let jumped = {
@@ -1271,6 +1284,21 @@ mod tests {
         .encode());
         assert_eq!(t.snap.get().world_time, Some(13010));
         assert!(t.new_events().is_empty());
+
+        // A server that states the clocks once and then sends only the world age: the clock
+        // advances by its rate, as it does in the game client.
+        let age_only = |world_age| {
+            SetTime {
+                world_age,
+                clocks: vec![],
+            }
+            .encode()
+        };
+        t.cb(age_only(5020));
+        assert_eq!(t.snap.get().world_time, Some(13030));
+        t.cb(age_only(5040));
+        assert_eq!(t.snap.get().world_time, Some(13050));
+        assert!(t.new_events().is_empty(), "an advancing clock is quiet");
 
         t.cb(SetTitleText(text("Welcome")).encode());
         t.cb(SetActionBarText(text("bar")).encode());
