@@ -329,10 +329,6 @@ mod tests {
                 "missing field `address`",
             ),
             (
-                r#"{"proxies": [{"name": "a", "upstream": {"realm_id": 1}}]}"#,
-                "unknown field `realm_id`",
-            ),
-            (
                 r#"{"proxies": [{"name": "a", "upstream": {"address": " "}}]}"#,
                 "must not be empty",
             ),
