@@ -55,6 +55,10 @@ cargo build --release
 The Makefile also has `make build`, `make test`, `make lint`, `make clean` and `make add-version V=<release>`
 (bundles a new Java release's data; see `crates/java/data/README.md`).
 
+`make script NAME=<name>` runs one of the scripts in `examples/` against the running proxy, with no AI
+involved: `mob_torch` sets hostile mobs near the player on fire, `house` builds a house. They call the same
+tools over the proxy's socket (`examples/mcs.py` is the small client), so they are a starting point for your own.
+
 Connect the game:
 
 - **Switch / phone / Xbox (Bedrock):** on the same Wi-Fi, the proxy appears under Friends or LAN games.

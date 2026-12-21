@@ -10,7 +10,7 @@ SOURCES := $(shell find crates -name '*.rs' -o -name Cargo.toml -o -path '*/data
 EDITIONS = $(shell grep -o '"edition"[^,}]*' $(CONFIG) | grep -o 'java\|bedrock' | sort -u)
 
 .DEFAULT_GOAL := help
-.PHONY: help run build auth test lint clean add-version
+.PHONY: help run build auth test lint clean add-version script
 
 help: ## Show this list
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
@@ -44,3 +44,7 @@ clean: ## Remove build output
 add-version: ## Bundle a Java release (V=26.5): download, generate its data, report packet changes
 	@test -n "$(V)" || { echo "usage: make add-version V=<Java release, e.g. 26.5>"; exit 1; }
 	$(CARGO) run -q --release -p mcbridge-gendata -- add-version $(V)
+
+script: ## Run an example script against the running proxy (NAME=mob_torch; ARGS= passes arguments)
+	@test -f "examples/$(NAME).py" || { echo "usage: make script NAME=<one of: $(patsubst examples/%.py,%,$(filter-out examples/mcs.py,$(wildcard examples/*.py)))>"; exit 1; }
+	python3 -B examples/$(NAME).py $(ARGS)

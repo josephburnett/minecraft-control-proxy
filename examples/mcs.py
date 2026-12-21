@@ -11,6 +11,8 @@ import json, pathlib, subprocess
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 class MC:
     def __init__(self):
+        if not (ROOT / "mcbridge.sock").exists():
+            raise SystemExit("The proxy is not running: start it with `make run` in another terminal.")
         self.p = subprocess.Popen([str(ROOT / "target/release/mcbridge"), "connect", "--config", str(ROOT / "mcbridge.json")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         self.n = 0
         self._rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "mc", "version": "0"}})
