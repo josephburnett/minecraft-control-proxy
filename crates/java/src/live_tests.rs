@@ -131,6 +131,50 @@ async fn commands_and_blocks(
     );
 }
 
+/// Items with enchantments, `tooltip_display` (whose layout changed in 26.4.1) and custom data
+/// reach the inventory.
+async fn enchanted_inventory(
+    run: impl AsyncFn(&str) -> mccore::CommandResult,
+    snapshot: impl Fn() -> Snapshot,
+) {
+    let tooltip = if protocol() >= 779 {
+        "tooltip_display={split_lines:true,hidden_components:[\"minecraft:unbreakable\"]}"
+    } else {
+        "tooltip_display={hidden_components:[\"minecraft:unbreakable\"]}"
+    };
+    let enchants = "enchantments={\"minecraft:sharpness\":5,\"minecraft:looting\":3,\
+                    \"minecraft:unbreaking\":3,\"minecraft:mending\":1}";
+    for c in [
+        "clear @s".to_string(),
+        format!("item replace entity @s hotbar.0 with minecraft:diamond_sword[{enchants},{tooltip},unbreakable={{}},custom_data={{a:1b}}] 1"),
+        "item replace entity @s armor.head with minecraft:diamond_helmet[enchantments={\"minecraft:protection\":4}] 1".into(),
+        "give @s minecraft:golden_carrot 64".into(),
+    ] {
+        let r = run(&c).await;
+        eprintln!("{c}: {r:?}");
+        assert_eq!(r.success, Some(true), "{r:?}");
+    }
+    let want = [
+        (5, "minecraft:diamond_helmet", 1),
+        (36, "minecraft:diamond_sword", 1),
+        (37, "minecraft:golden_carrot", 64),
+    ];
+    let got = wait_for(Duration::from_secs(5), || {
+        let inv: Vec<(u32, String, u32)> = snapshot()
+            .inventory
+            .into_iter()
+            .map(|i| (i.slot, i.item, i.count))
+            .collect();
+        let ok = want
+            .iter()
+            .all(|(s, n, c)| inv.iter().any(|(s2, n2, c2)| s == s2 && n == n2 && c == c2));
+        ok.then_some(inv)
+    })
+    .await;
+    eprintln!("inventory: {got:?}");
+    assert!(got.is_some(), "inventory {:?}", snapshot().inventory);
+}
+
 #[tokio::test]
 #[ignore]
 async fn live_dial_direct() {
@@ -220,7 +264,8 @@ async fn live_dial_direct() {
         eprintln!("  `{c}` took {} ms", t.elapsed().as_millis());
         r
     };
-    commands_and_blocks(run, || snapshot.get(), &world, &events).await;
+    commands_and_blocks(&run, || snapshot.get(), &world, &events).await;
+    enchanted_inventory(&run, || snapshot.get()).await;
 
     let s = snapshot.get();
     eprintln!(
