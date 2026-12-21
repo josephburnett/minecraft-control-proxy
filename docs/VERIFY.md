@@ -57,6 +57,14 @@ entries with two `account` names and two sign-ins.
 - [ ] Bedrock `place_blocks` with the matching block selected in your hotbar places it; with the wrong block
       selected it fails with a precondition error and nothing happens in game.
 - [ ] While Claude runs a long `build`, keep moving and placing blocks yourself. Your actions are unaffected.
+- [ ] Java: during a `build`, no "Successfully filled" lines appear in your chat; `run_commands` with
+      `["time set day"]` still shows its line. Type `/time query daytime` yourself while a long build runs:
+      its reply reaches your chat.
+- [ ] Java: `structure_save` a small build, then `structure_paste` it with `rotate: 90` and with
+      `mirror: x`: doors, stairs, fences, torches, beds and signs face the right way and nothing pops off.
+- [ ] Java: a `.schem` downloaded from a schematic site (WorldEdit-made) copied into `structures/` shows in
+      `structure_list` and pastes; a file saved by `structure_save` loads in WorldEdit (`//schem load`).
+- [ ] `blocks` `heightmap` over the area around you matches the terrain; with `ground: true` trees vanish.
 
 - [ ] Bedrock: the client leg negotiates "no compression" (`NetworkSettings` algorithm 0xFFFF,
       threshold 0). The world loads normally; if the client refuses, the log shows it right after
