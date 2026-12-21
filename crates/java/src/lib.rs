@@ -7,6 +7,7 @@
 //! - [`frame`]: length prefix, zlib compression, AES-128-CFB8 ([`frame::Inbound`] /
 //!   [`frame::Outbound`] per leg and direction).
 //! - [`crypto`]: login key exchange and the session-server hash.
+//! - [`kex`]: the X25519 login key exchange of protocol 779 (26.4), both roles.
 //! - [`packets`]: ids for protocol 777 and typed packets ([`packets::Packet`]).
 //! - [`chunk`]: chunk sections and block updates into [`mccore::World`].
 //! - [`registry`]: block states, items and entity types for 26.3 (from `data/`).
@@ -24,6 +25,7 @@ pub mod chunk;
 pub mod codec;
 pub mod crypto;
 pub mod frame;
+pub mod kex;
 pub mod nbt;
 pub mod observe;
 pub mod packet_ids;
