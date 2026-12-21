@@ -97,7 +97,7 @@ entries with two `account` names and two sign-ins.
 
 Automated tests cover login, relay, commands and observation against offline test servers of both bundled
 releases with our own client, and the login as the real account against an online-mode 26.4.1 server
-(`live_online_upstream`). These need a real Java client (26.3 or 26.4.1) and real accounts.
+(`online_tests::online_upstream`). These need a real Java client (26.3 or 26.4.1) and real accounts.
 
 - [ ] First join with the 26.4.1 client: the proxy's side of the 26.4 key exchange towards the game client
       has only been exercised by our own test client. Run with log level `debug`; the log shows every login

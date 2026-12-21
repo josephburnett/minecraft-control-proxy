@@ -90,7 +90,7 @@ MCBRIDGE_JAVA=127.0.0.1:25570 MCBRIDGE_JAVA_PROTOCOL=779 cargo test -p mcbridge-
 
 `live_observe_direct` is worth running against a world with normal terrain too (the compose world is flat,
 and flat chunks do not exercise every chunk layout). The proxy against an online-mode server, signed in as
-the cached Java account and read-only, is `live_online_upstream` (`docs/JAVA-LOGIN-779.md`, "Reproducing").
+the cached Java account and read-only, is `online_tests::online_upstream` (`docs/JAVA-LOGIN-779.md`, "Reproducing").
 
 Supported Java releases and their data: `crates/java/data/README.md`.
 

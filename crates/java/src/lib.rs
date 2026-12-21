@@ -45,6 +45,8 @@ pub use proxy::Proxy;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]
+mod online_tests;
+#[cfg(test)]
 mod testbot;
 
 pub use packets::status::{ServerStatus, StatusPlayer, StatusPlayers, StatusVersion};

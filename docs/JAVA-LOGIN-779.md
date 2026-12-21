@@ -228,7 +228,7 @@ on 127.0.0.1:25580):
 The whole proxy against an online-mode server, read-only (test bot -> proxy -> server, the
 proxy signed in as the cached account, a few seconds in play, no chat and no commands):
 
-    MCBRIDGE_JAVA_ONLINE=127.0.0.1:25580 cargo test -p mcbridge-java live_online_upstream -- --ignored --nocapture
+    MCBRIDGE_JAVA_ONLINE=127.0.0.1:25580 cargo test -p mcbridge-java online_tests -- --ignored --nocapture
 
 `MCBRIDGE_JAVA_ONLINE_CLIENT=offline` runs the client leg without the exchange (default: with
 it, the session server check of the bot stubbed), `MCBRIDGE_JAVA_PROTOCOL` picks the bot's
