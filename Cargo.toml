@@ -19,8 +19,6 @@ mccore = { path = "crates/core", package = "mcbridge-core" }
 mcp = { path = "crates/mcp", package = "mcbridge-mcp" }
 http = { path = "crates/http", package = "mcbridge-http" }
 auth = { path = "crates/auth", package = "mcbridge-auth" }
-nethernet = { path = "crates/nethernet", package = "mcbridge-nethernet" }
-bedrock = { path = "crates/bedrock", package = "mcbridge-bedrock" }
 java = { path = "crates/java", package = "mcbridge-java" }
 
 [workspace.lints.rust]

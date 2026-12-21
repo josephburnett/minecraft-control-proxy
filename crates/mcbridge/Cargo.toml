@@ -14,7 +14,6 @@ path = "src/main.rs"
 mccore = { workspace = true }
 mcp = { workspace = true }
 auth = { workspace = true }
-bedrock = { workspace = true }
 java = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }

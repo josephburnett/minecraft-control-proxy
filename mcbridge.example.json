@@ -4,15 +4,7 @@
   "structures_dir": "structures",
   "proxies": [
     {
-      "name": "realm",
-      "edition": "bedrock",
-      "listen": "0.0.0.0:19132",
-      "upstream": { "realm_invite_file": ".realm-invite" },
-      "allow_identities": ["<your xuid, printed by: mcbridge auth bedrock>"]
-    },
-    {
-      "name": "java",
-      "edition": "java",
+      "name": "main",
       "listen": "127.0.0.1:25565",
       "upstream": { "address": "play.example.net" },
       "online_mode": true

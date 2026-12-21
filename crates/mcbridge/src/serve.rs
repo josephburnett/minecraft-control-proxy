@@ -15,24 +15,19 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// File under the auth directory holding the Bedrock listener's persistent NetherNet identity key.
-pub const BEDROCK_IDENTITY_KEY_FILE: &str = "bedrock-nethernet-identity.key";
-
 /// Stand-in backend for a proxy that could not start. `status` shows it as disconnected with
 /// the reason in a note; every action fails with that reason.
 pub struct Unavailable {
     name: String,
-    edition: Edition,
     reason: String,
     world: Arc<World>,
     events: Arc<EventLog>,
 }
 
 impl Unavailable {
-    pub fn new(name: &str, edition: Edition, reason: impl Into<String>) -> Unavailable {
+    pub fn new(name: &str, reason: impl Into<String>) -> Unavailable {
         Unavailable {
             name: name.to_string(),
-            edition,
             reason: reason.into(),
             world: Arc::new(World::new()),
             events: Arc::new(EventLog::new(16)),
@@ -52,10 +47,10 @@ impl Backend for Unavailable {
         &self.name
     }
     fn edition(&self) -> Edition {
-        self.edition
+        Edition::Java
     }
     fn snapshot(&self) -> Snapshot {
-        let mut s = Snapshot::empty(self.edition);
+        let mut s = Snapshot::empty(Edition::Java);
         s.status = Status::Disconnected;
         s
     }
@@ -87,27 +82,18 @@ impl Backend for Unavailable {
     }
 }
 
-/// Account sign-in state for one (edition, account name) pair.
-enum Account<A> {
-    Ready(Arc<A>),
+/// Account sign-in state for one account name.
+enum Account {
+    Ready(Arc<auth::java::Account>),
     /// Interactive sign-in needed; carries the user-facing hint.
     Required(String),
     Failed(String),
 }
 
-impl<A> Account<A> {
-    fn get(&self) -> Option<Arc<A>> {
-        match self {
-            Account::Ready(a) => Some(a.clone()),
-            _ => None,
-        }
-    }
-}
-
-fn classify<A>(edition: Edition, account: Option<&str>, r: Result<A, auth::Error>) -> Account<A> {
+fn classify(account: Option<&str>, r: Result<auth::java::Account, auth::Error>) -> Account {
     let label = match account {
-        Some(a) => format!("{edition} account {a:?}"),
-        None => format!("{edition} account"),
+        Some(a) => format!("account {a:?}"),
+        None => "default account".to_string(),
     };
     match r {
         Ok(a) => {
@@ -116,8 +102,8 @@ fn classify<A>(edition: Edition, account: Option<&str>, r: Result<A, auth::Error
         }
         Err(auth::Error::InteractionRequired { .. }) => {
             let cmd = match account {
-                Some(a) => format!("mcbridge auth {edition} --account {a}"),
-                None => format!("mcbridge auth {edition}"),
+                Some(a) => format!("mcbridge auth --account {a}"),
+                None => "mcbridge auth".to_string(),
             };
             let hint = format!(
                 "no cached sign-in for the {label}; run `{cmd}` in a terminal, then restart the MCP server"
@@ -132,43 +118,29 @@ fn classify<A>(edition: Edition, account: Option<&str>, r: Result<A, auth::Error
     }
 }
 
-/// Cached sign-ins, keyed by account name, for the editions the config needs.
-struct Accounts {
-    bedrock: HashMap<Option<String>, Account<auth::bedrock::Account>>,
-    java: HashMap<Option<String>, Account<auth::java::Account>>,
-}
+/// Cached sign-ins, keyed by account name.
+struct Accounts(HashMap<Option<String>, Account>);
 
 impl Accounts {
     /// Sign in (cache only, never prompting) for every distinct account the proxies reference.
     async fn sign_in(config: &Config) -> Accounts {
-        let mut accounts = Accounts {
-            bedrock: HashMap::new(),
-            java: HashMap::new(),
-        };
+        let mut accounts = HashMap::new();
         for p in config.proxies.iter().filter(|p| !p.offline) {
-            let cache = auth::CacheDir(config.cache_dir(p.account.as_deref()));
-            match p.edition {
-                Edition::Bedrock => {
-                    if !accounts.bedrock.contains_key(&p.account) {
-                        let r = auth::bedrock::Account::login(&cache, None).await;
-                        accounts.bedrock.insert(
-                            p.account.clone(),
-                            classify(p.edition, p.account.as_deref(), r),
-                        );
-                    }
-                }
-                Edition::Java => {
-                    if !accounts.java.contains_key(&p.account) {
-                        let r = auth::java::Account::login(&cache, None).await;
-                        accounts.java.insert(
-                            p.account.clone(),
-                            classify(p.edition, p.account.as_deref(), r),
-                        );
-                    }
-                }
+            if !accounts.contains_key(&p.account) {
+                let cache = auth::CacheDir(config.cache_dir(p.account.as_deref()));
+                let r = auth::java::Account::login(&cache, None).await;
+                accounts.insert(p.account.clone(), classify(p.account.as_deref(), r));
             }
         }
-        accounts
+        Accounts(accounts)
+    }
+
+    /// The signed-in account a proxy uses upstream, if any.
+    fn get(&self, p: &ProxyConfig) -> Option<Arc<auth::java::Account>> {
+        match self.0.get(&p.account) {
+            Some(Account::Ready(a)) if !p.offline => Some(a.clone()),
+            _ => None,
+        }
     }
 
     /// Notes `status` reports for a proxy, from its sign-in state.
@@ -176,60 +148,13 @@ impl Accounts {
         if p.offline {
             return;
         }
-        let (required, failed) = match p.edition {
-            Edition::Bedrock => match self.bedrock.get(&p.account) {
-                Some(Account::Required(h)) => (Some(h.clone()), None),
-                Some(Account::Failed(e)) => (None, Some(e.clone())),
-                _ => (None, None),
-            },
-            Edition::Java => match self.java.get(&p.account) {
-                Some(Account::Required(h)) => (Some(h.clone()), None),
-                Some(Account::Failed(e)) => (None, Some(e.clone())),
-                _ => (None, None),
-            },
-        };
-        if let Some(hint) = required {
-            tools.set_note(&p.name, "auth_required", json!(true));
-            tools.set_note(&p.name, "auth_hint", json!(hint));
-        }
-        if let Some(e) = failed {
-            tools.set_note(&p.name, "auth_error", json!(e));
-        }
-    }
-}
-
-async fn start_proxy(
-    config: &Config,
-    p: &ProxyConfig,
-    accounts: &Accounts,
-) -> Result<Arc<dyn Backend>, String> {
-    match p.edition {
-        Edition::Bedrock => {
-            let cfg = p.bedrock()?;
-            let account = if p.offline {
-                None
-            } else {
-                accounts.bedrock.get(&p.account).and_then(Account::get)
-            };
-            let options = bedrock::proxy::ProxyOptions {
-                identity_key_file: Some(config.auth_dir.join(BEDROCK_IDENTITY_KEY_FILE)),
-            };
-            let proxy = bedrock::Proxy::start_with(cfg, account, options)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(proxy)
-        }
-        Edition::Java => {
-            let cfg = p.java()?;
-            let account = if p.offline {
-                None
-            } else {
-                accounts.java.get(&p.account).and_then(Account::get)
-            };
-            let proxy = java::Proxy::start(cfg, account)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(proxy)
+        match self.0.get(&p.account) {
+            Some(Account::Required(hint)) => {
+                tools.set_note(&p.name, "auth_required", json!(true));
+                tools.set_note(&p.name, "auth_hint", json!(hint));
+            }
+            Some(Account::Failed(e)) => tools.set_note(&p.name, "auth_error", json!(e)),
+            _ => {}
         }
     }
 }
@@ -240,14 +165,15 @@ pub async fn start(config: &Config) -> Tools {
     let mut backends: Vec<Arc<dyn Backend>> = Vec::new();
     let mut start_errors = Vec::new();
     for p in &config.proxies {
-        match start_proxy(config, p, &accounts).await {
+        match java::Proxy::start(p.java(), accounts.get(p)).await {
             Ok(b) => {
-                log::info!("proxy {} ({}) listening on {}", p.name, p.edition, p.listen);
+                log::info!("proxy {} listening on {}", p.name, p.listen);
                 backends.push(b);
             }
             Err(e) => {
-                log::error!("proxy {} ({}) failed to start: {e}", p.name, p.edition);
-                backends.push(Arc::new(Unavailable::new(&p.name, p.edition, e.clone())));
+                let e = e.to_string();
+                log::error!("proxy {} failed to start: {e}", p.name);
+                backends.push(Arc::new(Unavailable::new(&p.name, e.clone())));
                 start_errors.push((p.name.clone(), e));
             }
         }
@@ -357,7 +283,7 @@ pub async fn run(config: Config) -> Result<(), String> {
     let handler = Arc::new(ToolsHandler::new(tools));
     log::info!("MCP socket {}", config.socket.display());
     for p in &config.proxies {
-        eprintln!("mcbridge: proxy {} ({}) on {}", p.name, p.edition, p.listen);
+        eprintln!("mcbridge: proxy {} on {}", p.name, p.listen);
     }
     eprintln!(
         "mcbridge: running; log {}; Ctrl-C to stop",
@@ -409,7 +335,7 @@ mod tests {
     #[test]
     fn unavailable_reports_reason() {
         crate::test_block_on(async {
-            let u = Unavailable::new("r", Edition::Bedrock, "boom");
+            let u = Unavailable::new("r", "boom");
             let e = u
                 .run_command("say", Duration::from_millis(1))
                 .await
@@ -425,7 +351,7 @@ mod tests {
             // An offline proxy needs no account and must come up as a real backend waiting for a
             // client, even though its upstream does not exist yet.
             let config = Config::parse(
-                r#"{"proxies": [{"name": "t", "edition": "java", "offline": true, "listen": "127.0.0.1:0", "upstream": {"address": "127.0.0.1:1"}}]}"#,
+                r#"{"proxies": [{"name": "t", "offline": true, "listen": "127.0.0.1:0", "upstream": {"address": "127.0.0.1:1"}}]}"#,
                 std::path::Path::new("."),
                 false,
             )
@@ -445,7 +371,7 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("mcbridge-test-{}", std::process::id()));
             let config = Config::parse(
                 &format!(
-                    r#"{{"auth_dir": {:?}, "proxies": [{{"name": "j", "edition": "java", "account": "kid", "listen": "127.0.0.1:0", "upstream": {{"address": "127.0.0.1:1"}}}}]}}"#,
+                    r#"{{"auth_dir": {:?}, "proxies": [{{"name": "j", "account": "kid", "listen": "127.0.0.1:0", "upstream": {{"address": "127.0.0.1:1"}}}}]}}"#,
                     dir.to_string_lossy()
                 ),
                 std::path::Path::new("."),
@@ -460,7 +386,7 @@ mod tests {
                 v[0]["auth_hint"]
                     .as_str()
                     .unwrap()
-                    .contains("mcbridge auth java --account kid")
+                    .contains("mcbridge auth --account kid")
             );
             assert_eq!(v[0]["account"], "kid");
             let _ = std::fs::remove_dir_all(dir);

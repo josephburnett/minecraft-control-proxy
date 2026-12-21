@@ -1,7 +1,7 @@
 //! mcbridge binary.
 //!
-//! Subcommands: `serve` (default; MCP on stdio), `auth <edition>`, `realms <edition>`,
-//! `ping <edition> <address>`. Logging goes to the file named in the config, never to stdout.
+//! Subcommands: `serve` (default; MCP on a local socket), `connect` (stdio relay to it), `auth`,
+//! `realms`, `ping <address>`. Logging goes to the file named in the config, never to stdout.
 
 mod cli;
 mod config;
@@ -11,8 +11,6 @@ mod serve;
 
 use cli::{Args, Command};
 use config::Config;
-use mccore::Edition;
-use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -40,7 +38,7 @@ fn run(argv: impl IntoIterator<Item = String>) -> i32 {
         }
         Command::Serve => serve_main(&args),
         Command::Connect => connect_main(&args),
-        Command::Auth(_) | Command::Realms(_) | Command::Ping(..) => tool_main(&args),
+        Command::Auth | Command::Realms | Command::Ping(_) => tool_main(&args),
     }
 }
 
@@ -134,11 +132,9 @@ fn tool_main(args: &Args) -> i32 {
     };
     let result = rt.block_on(async {
         match &args.command {
-            Command::Auth(edition) => auth_cmd(&config, *edition, args.account.as_deref()).await,
-            Command::Realms(edition) => {
-                realms_cmd(&config, *edition, args.account.as_deref()).await
-            }
-            Command::Ping(edition, address) => ping_cmd(*edition, address).await,
+            Command::Auth => auth_cmd(&config, args.account.as_deref()).await,
+            Command::Realms => realms_cmd(&config, args.account.as_deref()).await,
+            Command::Ping(address) => ping_cmd(address).await,
             _ => Ok(()),
         }
     });
@@ -160,135 +156,59 @@ fn prompt() -> auth::Prompt {
     })
 }
 
-enum AnyAccount {
-    Bedrock(Box<auth::bedrock::Account>),
-    Java(Box<auth::java::Account>),
-}
-
 /// Sign in from the cache, or interactively when the cache has nothing usable.
-async fn sign_in(
-    config: &Config,
-    edition: Edition,
-    account: Option<&str>,
-) -> Result<AnyAccount, String> {
+async fn sign_in(config: &Config, account: Option<&str>) -> Result<auth::java::Account, String> {
     let cache = auth::CacheDir(config.cache_dir(account));
     eprintln!("Token cache: {}", cache.0.display());
-    let r = match edition {
-        Edition::Bedrock => auth::bedrock::Account::login(&cache, Some(prompt()))
-            .await
-            .map(|a| AnyAccount::Bedrock(Box::new(a))),
-        Edition::Java => auth::java::Account::login(&cache, Some(prompt()))
-            .await
-            .map(|a| AnyAccount::Java(Box::new(a))),
-    };
-    r.map_err(|e| format!("{edition} sign-in failed: {e}"))
+    auth::java::Account::login(&cache, Some(prompt()))
+        .await
+        .map_err(|e| format!("sign-in failed: {e}"))
 }
 
-async fn auth_cmd(config: &Config, edition: Edition, account: Option<&str>) -> Result<(), String> {
-    match sign_in(config, edition, account).await? {
-        AnyAccount::Bedrock(a) => {
-            let id = a.identity();
-            println!(
-                "Signed in to Bedrock as {} (xuid {})",
-                id.display_name, id.xuid
-            );
-        }
-        AnyAccount::Java(a) => {
-            let p = a.profile();
-            println!("Signed in to Java as {} (uuid {})", p.name, p.id);
-        }
-    }
-    log::info!("{edition} sign-in completed (account {account:?})");
+async fn auth_cmd(config: &Config, account: Option<&str>) -> Result<(), String> {
+    let a = sign_in(config, account).await?;
+    let p = a.profile();
+    println!("Signed in as {} (uuid {})", p.name, p.id);
+    log::info!("sign-in completed (account {account:?})");
     Ok(())
 }
 
-async fn realms_cmd(
-    config: &Config,
-    edition: Edition,
-    account: Option<&str>,
-) -> Result<(), String> {
-    let realms = match sign_in(config, edition, account).await? {
-        AnyAccount::Bedrock(a) => a.realms_list().await,
-        AnyAccount::Java(a) => a.realms_list().await,
-    }
-    .map_err(|e| format!("listing {edition} Realms failed: {e}"))?;
+async fn realms_cmd(config: &Config, account: Option<&str>) -> Result<(), String> {
+    let realms = sign_in(config, account)
+        .await?
+        .realms_list()
+        .await
+        .map_err(|e| format!("listing Realms failed: {e}"))?;
     if realms.is_empty() {
-        println!("No {edition} Realms are visible to this account.");
+        println!("No Realms are visible to this account.");
         return Ok(());
     }
     println!("{:<12} {:<14} {:<32} OWNER", "ID", "STATE", "NAME");
     for r in realms {
         println!("{:<12} {:<14} {:<32} {}", r.id, r.state, r.name, r.owner);
     }
-    match edition {
-        Edition::Bedrock => println!(
-            "\nBedrock proxies join by invite code (\"upstream\": {{\"realm_invite\": \"...\"}}); \
-             the Realm owner shares it from the Realm settings."
-        ),
-        Edition::Java => {
-            println!("\nUse the ID in a Java proxy entry: \"upstream\": {{\"realm_id\": <ID>}}")
-        }
-    }
+    println!("\nUse the ID in a proxy entry: \"upstream\": {{\"realm_id\": <ID>}}");
     Ok(())
 }
 
-async fn ping_cmd(edition: Edition, address: &str) -> Result<(), String> {
-    let timeout = Duration::from_secs(5);
-    match edition {
-        Edition::Bedrock => {
-            let addr = resolve_socket_addr(address, 19132).await?;
-            let started = std::time::Instant::now();
-            let adv = bedrock::Proxy::status_query(addr, timeout)
-                .await
-                .map_err(|e| format!("ping {address}: {e}"))?;
-            println!(
-                "{} (Bedrock {}, protocol {}) players {}/{} level {:?} mode {} in {} ms",
-                adv.motd,
-                adv.game_version,
-                adv.protocol_version,
-                adv.players,
-                adv.max_players,
-                adv.level_name,
-                adv.game_mode,
-                started.elapsed().as_millis()
-            );
-        }
-        Edition::Java => {
-            let (status, rtt) = java::Proxy::status_query(address)
-                .await
-                .map_err(|e| format!("ping {address}: {e}"))?;
-            let players = status
-                .players
-                .as_ref()
-                .map(|p| format!("{}/{}", p.online, p.max))
-                .unwrap_or_else(|| "?".into());
-            println!(
-                "{} ({} protocol {}) players {} in {} ms",
-                java::text::plain_from_json(&status.description),
-                status.version.name,
-                status.version.protocol,
-                players,
-                rtt.as_millis()
-            );
-        }
-    }
-    Ok(())
-}
-
-async fn resolve_socket_addr(address: &str, default_port: u16) -> Result<SocketAddr, String> {
-    if let Ok(a) = address.parse::<SocketAddr>() {
-        return Ok(a);
-    }
-    let with_port = if address.contains(':') && !address.starts_with('[') {
-        address.to_string()
-    } else {
-        format!("{address}:{default_port}")
-    };
-    tokio::net::lookup_host(&with_port)
+async fn ping_cmd(address: &str) -> Result<(), String> {
+    let (status, rtt) = java::Proxy::status_query(address)
         .await
-        .map_err(|e| format!("resolve {address}: {e}"))?
-        .next()
-        .ok_or_else(|| format!("resolve {address}: no address"))
+        .map_err(|e| format!("ping {address}: {e}"))?;
+    let players = status
+        .players
+        .as_ref()
+        .map(|p| format!("{}/{}", p.online, p.max))
+        .unwrap_or_else(|| "?".into());
+    println!(
+        "{} ({} protocol {}) players {} in {} ms",
+        java::text::plain_from_json(&status.description),
+        status.version.name,
+        status.version.protocol,
+        players,
+        rtt.as_millis()
+    );
+    Ok(())
 }
 
 /// Run a future on a fresh current-thread runtime (tests cannot use `#[tokio::test]` because this
@@ -316,31 +236,11 @@ mod tests {
         assert_eq!(run(argv("--version")), 0);
         assert_eq!(run(argv("bogus")), 2);
         assert_eq!(run(argv("--config /nonexistent/mcbridge.json serve")), 1);
-        assert_eq!(
-            run(argv("--config /nonexistent/mcbridge.json realms java")),
-            1
-        );
+        assert_eq!(run(argv("--config /nonexistent/mcbridge.json realms")), 1);
     }
 
     #[test]
     fn ping_unreachable_is_an_error() {
-        assert_eq!(run(argv("ping java 127.0.0.1:1")), 1);
-    }
-
-    #[test]
-    fn resolve_addresses() {
-        test_block_on(async {
-            assert_eq!(
-                resolve_socket_addr("127.0.0.1:19140", 19132).await.unwrap(),
-                "127.0.0.1:19140".parse::<SocketAddr>().unwrap()
-            );
-            assert_eq!(
-                resolve_socket_addr("localhost", 19132)
-                    .await
-                    .unwrap()
-                    .port(),
-                19132
-            );
-        })
+        assert_eq!(run(argv("ping 127.0.0.1:1")), 1);
     }
 }

@@ -1,6 +1,5 @@
 //! Hand-rolled command line parsing.
 
-use mccore::Edition;
 use std::path::PathBuf;
 
 pub const USAGE: &str = "\
@@ -9,10 +8,9 @@ mcbridge: a Minecraft proxy that is also an MCP server
 USAGE:
     mcbridge [OPTIONS] [serve]                 Run the proxies and offer MCP on a local socket (default)
     mcbridge [OPTIONS] connect                 Bridge stdin/stdout to a running `serve` (what .mcp.json starts)
-    mcbridge [OPTIONS] auth <bedrock|java>     Sign in with a Microsoft account (device code) and cache tokens
-    mcbridge [OPTIONS] realms <bedrock|java>   List the Realms the account can join (signs in if needed)
-    mcbridge [OPTIONS] ping <bedrock|java> <address>
-                                               Query a server's status
+    mcbridge [OPTIONS] auth                    Sign in with a Microsoft account (device code) and cache tokens
+    mcbridge [OPTIONS] realms                  List the Realms the account can join (signs in if needed)
+    mcbridge [OPTIONS] ping <host[:port]>      Query a server's status
 
 OPTIONS:
     -c, --config <PATH>      Config file (default: mcbridge.json)
@@ -24,7 +22,7 @@ OPTIONS:
 
 Logs go to the file named by \"log\" in the config (default mcbridge.log), never to stdout.
 The MCP socket is the file named by \"socket\" (default mcbridge.sock next to the config).
-Run `mcbridge auth <edition>` once in a terminal before `serve` so the proxies can sign in
+Run `mcbridge auth` once in a terminal before `serve` so the proxies can sign in
 from the token cache without prompting.
 ";
 
@@ -32,9 +30,9 @@ from the token cache without prompting.
 pub enum Command {
     Serve,
     Connect,
-    Auth(Edition),
-    Realms(Edition),
-    Ping(Edition, String),
+    Auth,
+    Realms,
+    Ping(String),
     Help,
     Version,
 }
@@ -49,17 +47,6 @@ pub struct Args {
     pub insecure_listen: bool,
     /// Named sign-in for `auth` and `realms`.
     pub account: Option<String>,
-}
-
-fn parse_edition(s: Option<String>, cmd: &str) -> Result<Edition, String> {
-    match s.as_deref() {
-        Some("bedrock") => Ok(Edition::Bedrock),
-        Some("java") => Ok(Edition::Java),
-        Some(other) => Err(format!(
-            "{cmd}: unknown edition {other:?} (expected bedrock or java)"
-        )),
-        None => Err(format!("{cmd}: missing edition (bedrock or java)")),
-    }
 }
 
 fn parse_level(s: &str) -> Result<log::LevelFilter, String> {
@@ -109,13 +96,9 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
         let command = match cmd.as_deref() {
             None | Some("serve") => Command::Serve,
             Some("connect") => Command::Connect,
-            Some("auth") => Command::Auth(parse_edition(pos.next(), "auth")?),
-            Some("realms") => Command::Realms(parse_edition(pos.next(), "realms")?),
-            Some("ping") => {
-                let edition = parse_edition(pos.next(), "ping")?;
-                let address = pos.next().ok_or("ping: missing address")?;
-                Command::Ping(edition, address)
-            }
+            Some("auth") => Command::Auth,
+            Some("realms") => Command::Realms,
+            Some("ping") => Command::Ping(pos.next().ok_or("ping: missing address")?),
             Some("help") => Command::Help,
             Some(other) => return Err(format!("unknown command {other:?}")),
         };
@@ -166,24 +149,18 @@ mod tests {
         assert_eq!(a.log_level, log::LevelFilter::Trace);
         assert_eq!(p("-c a.json").unwrap().config, PathBuf::from("a.json"));
         assert_eq!(
-            p("auth bedrock --account kid").unwrap().account.as_deref(),
+            p("auth --account kid").unwrap().account.as_deref(),
             Some("kid")
         );
     }
 
     #[test]
     fn subcommands() {
+        assert_eq!(p("auth").unwrap().command, Command::Auth);
+        assert_eq!(p("realms").unwrap().command, Command::Realms);
         assert_eq!(
-            p("auth bedrock").unwrap().command,
-            Command::Auth(Edition::Bedrock)
-        );
-        assert_eq!(
-            p("realms java").unwrap().command,
-            Command::Realms(Edition::Java)
-        );
-        assert_eq!(
-            p("ping java play.example.net:25565").unwrap().command,
-            Command::Ping(Edition::Java, "play.example.net:25565".into())
+            p("ping play.example.net:25565").unwrap().command,
+            Command::Ping("play.example.net:25565".into())
         );
         assert_eq!(p("connect").unwrap().command, Command::Connect);
         assert_eq!(p("--help").unwrap().command, Command::Help);
@@ -194,9 +171,8 @@ mod tests {
 
     #[test]
     fn errors() {
-        assert!(p("auth").unwrap_err().contains("missing edition"));
-        assert!(p("auth pocket").unwrap_err().contains("unknown edition"));
-        assert!(p("ping bedrock").unwrap_err().contains("missing address"));
+        assert!(p("auth java").unwrap_err().contains("unexpected argument"));
+        assert!(p("ping").unwrap_err().contains("missing address"));
         assert!(p("frobnicate").unwrap_err().contains("unknown command"));
         assert!(
             p("serve extra")

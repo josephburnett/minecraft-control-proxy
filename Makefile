@@ -6,9 +6,6 @@ BIN     := target/release/mcbridge
 CONFIG  := mcbridge.json
 SOURCES := $(shell find crates -name '*.rs' -o -name Cargo.toml -o -path '*/data/*' -type f) Cargo.toml Cargo.lock
 
-# Editions used by the config (java, bedrock), so sign-in only asks for what is needed.
-EDITIONS = $(shell grep -o '"edition"[^,}]*' $(CONFIG) | grep -o 'java\|bedrock' | sort -u)
-
 .DEFAULT_GOAL := help
 .PHONY: help run build auth test lint clean add-version script
 
@@ -27,9 +24,9 @@ $(BIN): $(SOURCES)
 $(CONFIG):
 	@echo "$(CONFIG) is missing: copy mcbridge.example.json to $(CONFIG) and edit it."; exit 1
 
-# Sign in to Microsoft for each edition in the config; silent when the tokens are cached.
+# Sign in to Microsoft; silent when the tokens are cached.
 auth: $(BIN) $(CONFIG)
-	@for e in $(EDITIONS); do $(BIN) --config $(CONFIG) auth $$e || exit 1; done
+	@$(BIN) --config $(CONFIG) auth
 
 test: ## Unit and loopback tests
 	$(CARGO) test --workspace
