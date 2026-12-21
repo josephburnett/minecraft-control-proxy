@@ -77,6 +77,13 @@ pub struct CommandResult {
     /// Output lines attributed to this command, already resolved to plain text.
     pub output: Vec<String>,
     pub elapsed_ms: u64,
+    /// Output lines withheld from the game client (quiet commands); still listed in `output`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub withheld: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// An edition backend: one proxy (listener + upstream) that exposes observation and actions.
@@ -103,6 +110,29 @@ pub trait Backend: Send + Sync {
         command: &'a str,
         timeout: Duration,
     ) -> BoxFuture<'a, Result<CommandResult, Error>>;
+
+    /// Like [`run_command`](Self::run_command), but the command's feedback is withheld from the
+    /// game client where the backend can attribute it safely (see [`quiet_supported`]). The
+    /// output is collected as usual. The default runs the command normally.
+    ///
+    /// [`quiet_supported`]: Self::quiet_supported
+    fn run_command_quiet<'a>(
+        &'a self,
+        command: &'a str,
+        timeout: Duration,
+    ) -> BoxFuture<'a, Result<CommandResult, Error>> {
+        self.run_command(command, timeout)
+    }
+
+    /// Whether [`run_command_quiet`](Self::run_command_quiet) can withhold feedback.
+    fn quiet_supported(&self) -> bool {
+        false
+    }
+
+    /// Minecraft data version of the current session (Java `DataVersion`), when known.
+    fn data_version(&self) -> Option<i32> {
+        None
+    }
 
     /// Place a block with the faithful client packet sequence. Backends that cannot return
     /// [`Error::Unsupported`].

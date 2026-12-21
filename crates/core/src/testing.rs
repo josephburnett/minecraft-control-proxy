@@ -32,6 +32,8 @@ pub struct MockBackend {
     command_results: Mutex<VecDeque<Result<CommandResult, Error>>>,
     place_results: Mutex<VecDeque<Result<(), Error>>>,
     on_command: Mutex<Option<Hook>>,
+    quiet: Mutex<Vec<String>>,
+    data_version: Mutex<Option<i32>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -50,6 +52,8 @@ impl MockBackend {
             command_results: Mutex::new(VecDeque::new()),
             place_results: Mutex::new(VecDeque::new()),
             on_command: Mutex::new(None),
+            quiet: Mutex::new(Vec::new()),
+            data_version: Mutex::new(None),
         }
     }
 
@@ -88,6 +92,15 @@ impl MockBackend {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Commands run with [`Backend::run_command_quiet`] (also recorded in [`calls`](Self::calls)).
+    pub fn quiet_commands(&self) -> Vec<String> {
+        lock(&self.quiet).clone()
+    }
+
+    pub fn set_data_version(&self, v: Option<i32>) {
+        *lock(&self.data_version) = v;
     }
 
     pub fn world_ref(&self) -> &Arc<World> {
@@ -140,9 +153,36 @@ impl Backend for MockBackend {
                 success: Some(true),
                 output: Vec::new(),
                 elapsed_ms: 1,
+                withheld: 0,
             })
         });
         Box::pin(async move { r })
+    }
+
+    /// Runs the command as [`run_command`](Backend::run_command) does and reports one withheld
+    /// line per successful command.
+    fn run_command_quiet<'a>(
+        &'a self,
+        command: &'a str,
+        timeout: Duration,
+    ) -> BoxFuture<'a, Result<CommandResult, Error>> {
+        lock(&self.quiet).push(command.to_string());
+        let fut = self.run_command(command, timeout);
+        Box::pin(async move {
+            let mut r = fut.await?;
+            if r.success == Some(true) {
+                r.withheld = 1;
+            }
+            Ok(r)
+        })
+    }
+
+    fn quiet_supported(&self) -> bool {
+        self.edition == Edition::Java
+    }
+
+    fn data_version(&self) -> Option<i32> {
+        *lock(&self.data_version)
     }
 
     fn place_block<'a>(

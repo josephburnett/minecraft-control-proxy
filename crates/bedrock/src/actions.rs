@@ -260,6 +260,7 @@ impl Shared {
                     .map(|m| crate::observe::format_message(&m.message, &m.parameters))
                     .collect(),
                 elapsed_ms,
+                withheld: 0,
             }),
             Ok(Err(_)) => Err(Error::NotConnected),
             Err(_) => {
@@ -283,6 +284,7 @@ impl Shared {
                         success: None,
                         output: messages,
                         elapsed_ms,
+                        withheld: 0,
                     })
                 }
             }

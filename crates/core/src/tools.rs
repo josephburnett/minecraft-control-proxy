@@ -1064,6 +1064,7 @@ mod tests {
             success: Some(false),
             output: vec!["Unknown command".into()],
             elapsed_ms: 2,
+            withheld: 0,
         })
     }
 
@@ -1187,6 +1188,7 @@ mod tests {
             success: Some(true),
             output: vec!["Set the time to 1000".into()],
             elapsed_ms: 3,
+            withheld: 0,
         }));
         b.push_command_result(fail("bad"));
         let v = t

@@ -32,6 +32,7 @@ pub mod observe;
 pub mod packet_ids;
 pub mod packets;
 pub mod proxy;
+pub mod quiet;
 pub mod registry;
 pub mod relay;
 pub mod resolve;

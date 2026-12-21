@@ -129,6 +129,7 @@ mod tests {
                 success: Some(true),
                 output: vec![],
                 elapsed_ms: 1,
+                withheld: 0,
             }));
             let r = h
                 .call_tool("run_commands", json!({"commands": ["say hi"]}))

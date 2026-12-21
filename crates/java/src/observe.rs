@@ -95,6 +95,7 @@ pub struct Observer {
     events: std::sync::Arc<EventLog>,
     state: Mutex<State>,
     feedback: Mutex<Option<mpsc::UnboundedSender<FeedbackLine>>>,
+    quiet: crate::quiet::Quiet,
     decode_errors: AtomicU64,
 }
 
@@ -118,6 +119,7 @@ impl Observer {
             events,
             state: Mutex::new(State::default()),
             feedback: Mutex::new(None),
+            quiet: crate::quiet::Quiet::default(),
             decode_errors: AtomicU64::new(0),
         }
     }
@@ -126,6 +128,12 @@ impl Observer {
     pub fn reset(&self) {
         *lock(&self.state) = State::default();
         *lock(&self.feedback) = None;
+        self.quiet.reset();
+    }
+
+    /// The filter that withholds injected commands' feedback from the game client.
+    pub fn quiet(&self) -> &crate::quiet::Quiet {
+        &self.quiet
     }
 
     /// Number of watched packets that failed to decode.

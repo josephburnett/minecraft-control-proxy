@@ -3,7 +3,9 @@
 //! Per direction: read what the socket has, decrypt and deframe it on the receiving leg,
 //! re-frame every packet's identical bytes for the other leg (its compression and
 //! encryption), write it all now with one `write_all`, then observe decoded copies of the
-//! watched packets. There is no flush timer and no packet is rewritten or dropped.
+//! watched packets. There is no flush timer and no packet is rewritten. The one packet ever
+//! dropped is the feedback of a quiet command the proxy injected ([`crate::quiet`]); it is still
+//! observed.
 //!
 //! Injected packets ([`Injection`]) are consumed by the client-to-server task, so they
 //! serialize with the client's own packets; they are only sent while the serverbound
@@ -30,6 +32,7 @@
 
 use crate::codec::{Reader, Writer};
 use crate::observe::{Dir, Observer};
+use crate::packets::Packet as _;
 use crate::packets::{Space, ids, packet_id};
 use crate::session::{Leg, Phase};
 use crate::version::Version;
@@ -117,6 +120,23 @@ pub fn to_wire(v: &Version, space: Space, packet: &[u8]) -> Result<Vec<u8>, Erro
     Ok(w.into_inner())
 }
 
+/// Whether a clientbound packet is withheld from the game client: only `system_chat` that the
+/// quiet filter attributes to a command the proxy injected ([`crate::quiet`]). Costs one atomic
+/// load per `system_chat` while no quiet command runs; anything that fails to decode goes
+/// through.
+fn withhold(v: &'static Version, observer: &Observer, phase: Phase, id: i32, p: &[u8]) -> bool {
+    if phase != Phase::Play
+        || id != ids::play::clientbound::SYSTEM_CHAT
+        || !observer.quiet().armed()
+    {
+        return false;
+    }
+    match crate::packets::play::SystemChat::decode_for(v, p) {
+        Ok(c) => observer.quiet().withhold(&c.content.0, c.overlay),
+        Err(_) => false,
+    }
+}
+
 const READ_CHUNK: usize = 32 * 1024;
 
 enum Stop {
@@ -173,6 +193,15 @@ where
                 }
                 let wire = packet_id(&p).unwrap_or(-1);
                 let id = v.internal_id(Space::new(phase, Dir::Serverbound), wire);
+                if phase == Phase::Play
+                    && matches!(
+                        id,
+                        ids::play::serverbound::CHAT_COMMAND
+                            | ids::play::serverbound::CHAT_COMMAND_SIGNED
+                    )
+                {
+                    observer.quiet().client_command();
+                }
                 outbound.encode_into(&p, &mut out);
                 if Observer::watches(Dir::Serverbound, phase, id) {
                     watched.push((phase, p));
@@ -287,7 +316,9 @@ where
                 }
                 let wire = packet_id(&p).unwrap_or(-1);
                 let id = v.internal_id(Space::new(phase, Dir::Clientbound), wire);
-                outbound.encode_into(&p, &mut out);
+                if !withhold(v, observer, phase, id, &p) {
+                    outbound.encode_into(&p, &mut out);
+                }
                 if Observer::watches(Dir::Clientbound, phase, id) {
                     watched.push((phase, p));
                 }
@@ -748,6 +779,65 @@ pub(crate) mod tests {
         h.server.send(&start_config).await.unwrap();
         h.server.send(&chat("in configuration")).await.unwrap();
         assert_eq!(recv_all(&mut h.client, 2).await.len(), 2);
+    }
+
+    /// Quiet commands: while a window is open, feedback the filter attributes to the injected
+    /// command is observed but not forwarded; everything else is forwarded, and a command typed
+    /// by the human turns withholding off.
+    #[tokio::test]
+    async fn quiet_feedback_is_observed_but_not_forwarded() {
+        let mut h = harness();
+        h.client
+            .send(&[ids::configuration::serverbound::FINISH_CONFIGURATION as u8])
+            .await
+            .unwrap();
+        h.server.recv("finish").await.unwrap();
+        let fill_ok = || {
+            SystemChat {
+                content: Text(crate::nbt::Value::Compound(vec![(
+                    "translate".into(),
+                    crate::nbt::Value::String("commands.fill.success".into()),
+                )])),
+                overlay: false,
+            }
+            .encode()
+        };
+        h.server
+            .send(&[ids::configuration::clientbound::FINISH_CONFIGURATION as u8])
+            .await
+            .unwrap();
+        h.client.recv("finish").await.unwrap();
+
+        h.observer.quiet().arm("fill 0 0 0 1 1 1 minecraft:stone");
+        h.server.send(&fill_ok()).await.unwrap();
+        h.server.send(&chat("a plugin says hi")).await.unwrap();
+        // Only the plugin's line reaches the client.
+        assert_eq!(
+            h.client.recv("chat").await.unwrap(),
+            chat("a plugin says hi")
+        );
+        // The human types a command: from now on nothing is withheld in this window.
+        let typed = ChatCommand {
+            command: "fill 5 5 5 6 6 6 dirt".into(),
+        }
+        .encode();
+        h.client.send(&typed).await.unwrap();
+        assert_eq!(h.server.recv("typed").await.unwrap(), typed);
+        h.server.send(&fill_ok()).await.unwrap();
+        assert_eq!(h.client.recv("theirs").await.unwrap(), fill_ok());
+        assert_eq!(h.observer.quiet().disarm(), 1);
+        // Closed window: forwarded.
+        h.server.send(&fill_ok()).await.unwrap();
+        assert_eq!(h.client.recv("after").await.unwrap(), fill_ok());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // The observer saw all four lines.
+        let n = h
+            .events
+            .since(0, 1000)
+            .iter()
+            .filter(|s| matches!(&s.event, Event::Message { kind, .. } if kind == "system"))
+            .count();
+        assert_eq!(n, 4);
     }
 
     #[test]

@@ -53,6 +53,8 @@ pub struct Proxy {
     busy: AtomicBool,
     status_cache: tokio::sync::Mutex<Option<(Instant, String)>>,
     realm_cache: Mutex<Option<(Instant, (String, u16))>>,
+    /// Version of the active session (none while waiting or relaying opaquely).
+    session_version: Mutex<Option<&'static crate::version::Version>>,
 }
 
 impl Proxy {
@@ -123,6 +125,7 @@ impl Proxy {
             busy: AtomicBool::new(false),
             status_cache: tokio::sync::Mutex::new(None),
             realm_cache: Mutex::new(None),
+            session_version: Mutex::new(None),
         });
         let me = proxy.clone();
         tokio::spawn(async move { me.accept_loop(listener).await });
@@ -219,7 +222,17 @@ impl Proxy {
                 version.protocol()
             ),
         }
+        if leg.unsupported.is_none() {
+            *self
+                .session_version
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(version);
+        }
         let result = self.run_session(leg, intention, peer).await;
+        *self
+            .session_version
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         let detail = match &result {
             Ok(end) => {
                 log::info!(
@@ -482,6 +495,28 @@ impl Backend for Proxy {
             self.supported()?;
             self.actions.run_command(command, timeout).await
         })
+    }
+
+    fn run_command_quiet<'a>(
+        &'a self,
+        command: &'a str,
+        timeout: Duration,
+    ) -> BoxFuture<'a, Result<CommandResult, Error>> {
+        Box::pin(async move {
+            self.supported()?;
+            self.actions.run_command_quiet(command, timeout).await
+        })
+    }
+
+    fn quiet_supported(&self) -> bool {
+        true
+    }
+
+    fn data_version(&self) -> Option<i32> {
+        self.session_version
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map(|v| v.data_version())
     }
 
     fn place_block<'a>(

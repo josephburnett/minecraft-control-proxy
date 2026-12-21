@@ -186,12 +186,34 @@ impl Actions {
         command: &str,
         timeout: Duration,
     ) -> Result<CommandResult, Error> {
+        self.run(command, timeout, false).await
+    }
+
+    /// [`run_command`](Self::run_command), withholding the command's feedback from the game
+    /// client while it is collected ([`crate::quiet`]).
+    pub async fn run_command_quiet(
+        &self,
+        command: &str,
+        timeout: Duration,
+    ) -> Result<CommandResult, Error> {
+        self.run(command, timeout, true).await
+    }
+
+    async fn run(
+        &self,
+        command: &str,
+        timeout: Duration,
+        quiet: bool,
+    ) -> Result<CommandResult, Error> {
         let cmd = prepare_command(command)?;
         self.sender()?;
         let _turn = self.serial.lock().await;
         let started = tokio::time::Instant::now();
         let (tx, mut rx) = mpsc::unbounded_channel();
         self.observer.set_feedback(tx);
+        if quiet {
+            self.observer.quiet().arm(&cmd);
+        }
         let sent = self
             .inject(
                 ChatCommand {
@@ -202,6 +224,9 @@ impl Actions {
             .await;
         if let Err(e) = sent {
             self.observer.clear_feedback();
+            if quiet {
+                self.observer.quiet().disarm();
+            }
             return Err(e);
         }
         let deadline = started + timeout;
@@ -218,6 +243,11 @@ impl Actions {
             }
         }
         self.observer.clear_feedback();
+        let withheld = if quiet {
+            self.observer.quiet().disarm()
+        } else {
+            0
+        };
         let success = lines.first().map(|first| !is_failure(first));
         let output: Vec<String> = lines.into_iter().map(|l| l.text).collect();
         self.events.push(Event::CommandOutput {
@@ -230,6 +260,7 @@ impl Actions {
             success,
             output,
             elapsed_ms: started.elapsed().as_millis() as u64,
+            withheld,
         })
     }
 
@@ -316,6 +347,8 @@ mod tests {
                 tokio::spawn(async move {
                     for (delay, content, overlay) in lines {
                         tokio::time::sleep(Duration::from_millis(delay)).await;
+                        // What the relay asks before forwarding (the fake forwards nowhere).
+                        obs.quiet().withhold(&content.0, overlay);
                         let p = SystemChat { content, overlay }.encode();
                         obs.observe(crate::version::oldest(), Dir::Clientbound, Phase::Play, &p);
                     }
@@ -397,6 +430,35 @@ mod tests {
                 ("gamerule sendCommandFeedback false".to_string(), None),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn quiet_commands_report_withheld_lines_and_keep_the_output() {
+        let fill = || {
+            Text(nbt::Value::Compound(vec![(
+                "translate".into(),
+                nbt::Value::String("commands.fill.success".into()),
+            )]))
+        };
+        let mut script = Script::new();
+        script.insert("fill 0 0 0 1 1 1 stone", vec![(5, fill(), false)]);
+        script.insert("fill 0 0 0 2 2 2 stone", vec![(5, fill(), false)]);
+        let f = fake(script);
+        let r = f
+            .actions
+            .run_command_quiet("fill 0 0 0 1 1 1 stone", Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_eq!(r.withheld, 1);
+        assert_eq!(r.success, Some(true));
+        assert_eq!(r.output.len(), 1);
+        assert!(!f.actions.observer.quiet().armed());
+        let r = f
+            .actions
+            .run_command("fill 0 0 0 2 2 2 stone", Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_eq!(r.withheld, 0);
     }
 
     #[tokio::test]
