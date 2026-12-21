@@ -10,9 +10,3 @@ mcbridge.json
 
 # Integration test server data
 /test/data/
-
-# Leftovers from the pre-Rust project (old Go binaries, JS tooling); safe to delete
-/bridge/
-/pack-builder/
-/coverage/
-/node_modules/
