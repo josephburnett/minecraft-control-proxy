@@ -448,8 +448,7 @@ where
         Hello::decode_for(leg.version, &p).map_err(|e| Refusal(format!("bad login hello: {e}")))?;
     let mut verified = None;
     if auth.online_mode {
-        // What the session server is asked about: the hash or digest bound to this exchange.
-        let server_id = if leg.version.since(kex::FIRST_PROTOCOL) {
+        verified = Some(if leg.version.since(kex::FIRST_PROTOCOL) {
             // 779: X25519 exchange. `key` and `apply_options` / `options_applied` are
             // plaintext; the session server is asked between them.
             let exchange = kex::ServerExchange::new(
@@ -476,7 +475,6 @@ where
                 .finish(&reply)
                 .map_err(|e| Refusal(format!("encryption failed: {e}")))?;
             let profile = check_joined(auth, &hello.name, keys.session_digest()).await?;
-            verified = Some(profile);
             leg.send_kex(
                 Clientbound,
                 ids::login::clientbound::APPLY_OPTIONS,
@@ -491,7 +489,7 @@ where
                 return Err(Refusal(format!("expected options_applied, got {name}")));
             }
             leg.encrypt_with(&keys, Role::Server);
-            None
+            profile
         } else {
             let Some(key) = auth.key.clone() else {
                 return Err(Refusal("proxy has no RSA key for online mode".into()));
@@ -513,11 +511,9 @@ where
             leg.inbound.enable_encryption(&secret);
             leg.outbound.enable_encryption(&secret);
             log::debug!("login: {} leg encrypted from here on", leg.peer);
-            Some(crypto::server_hash("", &secret, key.public_der()))
-        };
-        if let Some(hash) = server_id {
-            verified = Some(check_joined(auth, &hello.name, &hash).await?);
-        }
+            let hash = crypto::server_hash("", &secret, key.public_der());
+            check_joined(auth, &hello.name, &hash).await?
+        });
     }
     let id = verified
         .as_ref()

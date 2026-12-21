@@ -95,8 +95,20 @@ entries with two `account` names and two sign-ins.
 
 ## 7. Java specifics
 
-Automated tests cover login, relay, commands and observation against the offline test server with our own
-client. These need the real Java 26.3 client and real accounts.
+Automated tests cover login, relay, commands and observation against offline test servers of both bundled
+releases with our own client, and the login as the real account against an online-mode 26.4.1 server
+(`live_online_upstream`). These need a real Java client (26.3 or 26.4.1) and real accounts.
+
+- [ ] First join with the 26.4.1 client: the proxy's side of the 26.4 key exchange towards the game client
+      has only been exercised by our own test client. Run with log level `debug`; the log shows every login
+      packet of both legs by name and size (`login: client ... -> proxy: minecraft:key (78 bytes)`). With
+      `online_mode: true` the expected order on the client leg is `intention`, `hello`, `key` (proxy), `key`
+      (client), `apply_options`, `options_applied`, `login_finished`, `login_acknowledged`. If the game shows
+      a disconnect screen during login, its text is the proxy's or the server's reason; note it and the last
+      `login:` lines of the log. If it fails at `key` or `options_applied`, try `online_mode: false` once
+      (no key exchange with the client) to tell the two halves apart.
+- [ ] After that join, `blocks` `at` under your feet and `status` work (chunks of 26.4.1 carry a biome per
+      block; decoding was checked on vanilla terrain and on this server through ViaVersion).
 
 - [ ] `online_mode: true`: join through the proxy with your own account. The proxy verifies you with the
       session server; a second account that is not in `allow_identities` is refused with "... is not allowed

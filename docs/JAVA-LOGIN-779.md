@@ -145,27 +145,74 @@ covered by the vectors.
 7. Each direction is AES-128 in CFB8 mode with its own key and IV. Before 779 one shared
    secret was the key and the IV of both directions.
 
-## What this means for the proxy
+## Paper with ViaVersion (observed)
 
-The module gives `session.rs` both roles (`ServerExchange` for the client-facing leg,
-`respond` for the upstream leg) and the cipher states (`SessionKeys::streams`). Integration
-notes:
+A Paper 26.3 server with ViaVersion answers a 779 client with the same exchange but switches
+compression on differently (live, 2026-12-20, logged in through the proxy):
 
-- `frame::StreamCipher` assumes key = IV; `kex::Cfb8` takes them separately. The framing needs
-  a way to install a cipher with a separate IV.
-- `login_finished` is relayed raw to the client today. In 779 its last byte tells the client
-  whether to compress; the client leg runs uncompressed, so that byte must be rewritten to `0`
-  for the client (`kex::with_login_finished_options`), or the client leg must send its own
-  `setup_compression` and compress. The upstream leg must switch its own compression after
-  forwarding `login_acknowledged`, not on `setup_compression`.
-- `login_finished` gained a field: a decoder for the 777 layout sees one trailing byte
-  (26.3's packet ends after the session id).
-- Client-facing leg in online mode: send `key` with `should_authenticate = true` and verify
-  with `hasJoined(name, digest)`. In offline mode either skip the exchange like a vanilla
-  offline server (no encryption), or send `should_authenticate = false` to get encryption
-  without a session check; the client supports both.
-- The player name is part of the derivation. The upstream leg must use the name it sent in its
-  own `hello`; the client-facing leg the name from the client's `hello`.
+```text
+ hello                                      ->
+                                            <-     key
+ key                                        ->
+                                            <-     apply_options          (encryption)
+ options_applied                            ->
+                                            <-     setup_compression(256)
+                                            <-     apply_options          (compression bit set)
+ options_applied                            ->                            last uncompressed frame
+                                            <-     login_finished         already compressed framing
+ login_acknowledged                         ->
+```
+
+So `apply_options` with the compression bit does occur in practice. The proxy answers it like the
+vanilla client: `options_applied` in the old framing, then both directions compressed with the
+announced threshold.
+
+## How the proxy logs in (`crates/java/src/session.rs`)
+
+Both legs speak the protocol of the client's handshake. Verified by unit tests with in-memory
+legs (`session::tests::*779*`, `proxy::tests::session_779_through_the_listener`) and live
+(`live_tests`, see Reproducing).
+
+**Upstream leg** (the proxy is the client):
+
+- `key`: `kex::respond` with the name the proxy sent in its own `hello` (the account's, or the
+  client's when the proxy is configured `offline`), session server `join` with the digest when
+  `should_authenticate`, then the proxy's `key`.
+- `apply_options`: `options_applied` is sent in the current framing, then the options are
+  applied: encryption with the keys of the exchange, compression with the announced threshold.
+- `setup_compression`: the threshold is remembered.
+- `login_finished`: must end in exactly one options byte. With the compression bit, the upstream
+  leg compresses both directions after the client's `login_acknowledged` has been forwarded
+  (uncompressed). The encryption bit without a preceding exchange is refused.
+- A server that sends none of this (offline mode) gets none of it: `setup_compression`,
+  `login_finished`, as described above.
+
+**Client leg** (the proxy is the server):
+
+- `online_mode: true`: `key` with a fresh X25519 key pair per login, the vanilla server name and
+  `should_authenticate = true`; the client's signature is checked (`ServerExchange::finish`);
+  `hasJoined(name from hello, session digest)`; `apply_options(1)` and `options_applied` in
+  plaintext; then the client leg is encrypted. A refusal before `apply_options` (bad signature,
+  session server says no) is a plaintext `login_disconnect`; later ones (allow list, upstream
+  failures) go through the encrypted leg.
+- `online_mode: false`: no exchange and no encryption, like a vanilla offline server.
+- The client leg is never compressed. The proxy sends the client no `setup_compression`, and
+  relays `login_finished` with its options byte set to `0` (`kex::with_login_finished_options`):
+  encryption, if any, was already switched on by the proxy's own `apply_options`, and
+  compression stays off. This is the only packet of the session the proxy alters. Vanilla
+  servers send options `0` themselves when `network-compression-threshold` is negative
+  (server jar), so the client handles it. The alternative, compressing the client leg whenever
+  the server compresses, would keep the byte but add a zlib pass per packet for the whole
+  session on what is normally a loopback connection.
+- `custom_query` / `cookie_request` and their answers are relayed raw in both directions.
+
+**Not verified:** the client-facing leg against the real 26.4.1 game client. Its packets are
+checked against the test bot (which uses the same `kex` module, itself verified against
+Mojang's classes and a vanilla server in the client role) and, for the server role, against the
+vectors from Mojang's classes (`derived_keys_match_java_for_both_roles` and `packets_match_java`
+in `kex/tests.rs`). Run the proxy with log level
+`debug` for the first real connection: every login packet of both legs is logged by name and
+size (`login: client 127.0.0.1:5555 -> proxy: minecraft:key (78 bytes)`), never contents.
 
 ## Reproducing
 
@@ -178,8 +225,17 @@ on 127.0.0.1:25580):
     MCBRIDGE_JAVA_KEX_ONLINE=127.0.0.1:25580 cargo test -p mcbridge-java kex::live -- --ignored --nocapture
     MCBRIDGE_JAVA_KEX_OFFLINE=127.0.0.1:25580 cargo test -p mcbridge-java kex::live -- --ignored --nocapture
 
-The online test signs in with the cached Java account in `.auth` (`make auth`) and uses it for
-one session server `join`. Observed on 2026-12-20: `key` with server id `server` and
+The whole proxy against an online-mode server, read-only (test bot -> proxy -> server, the
+proxy signed in as the cached account, a few seconds in play, no chat and no commands):
+
+    MCBRIDGE_JAVA_ONLINE=127.0.0.1:25580 cargo test -p mcbridge-java live_online_upstream -- --ignored --nocapture
+
+`MCBRIDGE_JAVA_ONLINE_CLIENT=offline` runs the client leg without the exchange (default: with
+it, the session server check of the bot stubbed), `MCBRIDGE_JAVA_PROTOCOL` picks the bot's
+protocol (default 779), `MCBRIDGE_TEST_LOG=debug` prints the login trace.
+
+The online tests sign in with the cached Java account in `.auth` (`make auth`) and use it for
+one session server `join` each. Observed on 2026-12-20: `key` with server id `server` and
 authentication requested, `apply_options` `0x01`, `setup_compression` 256, `login_finished`
 with the account's profile (one property) and options `0x02`, then three configuration packets
 decoded through encryption and compression. Offline: the same from `setup_compression` on,

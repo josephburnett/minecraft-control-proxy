@@ -71,8 +71,14 @@ only the part of the handshake that is cryptographically bound to the proxy:
 - Bedrock: `RequestNetworkSettings` / `NetworkSettings`, `Login`, `PlayStatus(LoginSuccess)`. On
   NetherNet the `ServerToClientHandshake` / `ClientToServerHandshake` encryption step is skipped, as the
   real client and server do, because DTLS already encrypts the transport.
-- Java: `Handshake`, `LoginStart`, `EncryptionRequest`/`EncryptionResponse`, `SetCompression`,
-  `LoginSuccess`, `LoginAcknowledged`.
+- Java 26.3 (protocol 777): `Handshake`, `LoginStart`, `EncryptionRequest`/`EncryptionResponse`,
+  `SetCompression`, `LoginSuccess`, `LoginAcknowledged`.
+- Java 26.4 (protocol 779): `Handshake`, `hello`, the X25519 exchange `key`/`key`,
+  `apply_options`/`options_applied`, `setup_compression`, `login_finished`, `login_acknowledged`
+  (`docs/JAVA-LOGIN-779.md`). The proxy alters one byte of one login packet: the options byte that ends
+  `login_finished` tells the client whether to compress, and it is cleared on the way to the client because
+  the client leg is not compressed. The alternative, compressing the client leg to match the server, would
+  keep that byte and cost a zlib pass per packet on a loopback hop for the whole session.
 
 From there on (Bedrock: `ResourcePacksInfo` onward; Java: the configuration phase onward) packets flow raw in
 both directions. The proxy does not construct `StartGame`, resource pack flows, registries or anything else; it
@@ -93,7 +99,8 @@ never changes bytes the result is identical.
 
 Packet bytes forwarded are the original slices. Compression and encryption are per leg, so re-framing is
 unavoidable, but the packet payloads are identical. There is no flush timer anywhere. The client leg may be
-negotiated to "no compression" when the client allows it; the upstream leg uses whatever the server dictates.
+negotiated to "no compression" when the client allows it (Java: always; the proxy never announces a
+threshold to the client); the upstream leg uses whatever the server dictates.
 
 **Injection.** Actions put packets onto a per-proxy injection channel consumed by the client-to-server task,
 so injected packets serialize with the client's own packets and go out in their own batch immediately. The
@@ -187,18 +194,29 @@ proxy it is omitted.
 
 ## Java specifics (`crates/java`)
 
-- Transport: TCP, VarInt-length frames, zlib compression above threshold, AES-128-CFB8 encryption.
+- Transport: TCP, VarInt-length frames, zlib compression above threshold, AES-128-CFB8 encryption (one
+  shared secret as key and IV of both directions before protocol 779; a key and an IV per direction from
+  779 on).
 - States: handshake, login, configuration, play. Login to upstream with the proxy's account: Microsoft ->
   XBL -> XSTS (`rp://api.minecraftservices.com/`) -> `login_with_xbox` -> profile; session server `join`
   during encryption. The client leg verifies the connecting player through the session server when
   `online_mode` is set, otherwise accepts offline.
+- Login per protocol (`crates/java/src/session.rs`): 777 uses the RSA handshake (`crypto.rs`), 779 the X25519
+  exchange (`kex.rs`). With `online_mode` the client leg plays the server's side of either (779: a fresh
+  X25519 key per login, `hasJoined` with the session digest, `apply_options(encryption)`); without it the
+  client leg does no exchange, like a vanilla offline server. Upstream, 779 encryption starts after
+  `options_applied` and compression after `login_acknowledged` (or after `options_applied` when
+  `apply_options` carries the compression bit, which Paper with ViaVersion does). A failure on either leg
+  is sent to the game client as a login disconnect with the reason while the client is still in the login
+  state; at log level `debug` every login packet of both legs is logged by name and size.
 - Protocol versions: several releases are bundled (26.3 = protocol 777, 26.4.1 = 779; `crates/java/src/version.rs`).
   The version of a session is the protocol the client declares in its handshake, forwarded upstream as is,
   so both legs speak it; other protocols get a login disconnect naming the supported versions (server list
   pings work for any protocol). Code names packets by internal ids (the union of every version's packets);
   each version's table maps wire ids to internal ids and back by array index, once per packet on the relay.
   Registries and translations are per version. Packet layouts are shared code, so a new release is a data
-  regeneration plus a check of the layouts the observer decodes.
+  regeneration plus a check of the layouts the observer decodes (`live_observe_direct`, on a world with
+  normal terrain as well as the flat test world: 779's per-block biomes only show there).
 - Chat signing: commands without signed arguments use the unsigned `chat_command` packet. Chat as the player
   is sent as `/tellraw @a` through a command so it never conflicts with the client's signed chat session.
 - Watched packets: `login`/`respawn` (dimension), `player_position` (both directions), `system_chat`,
