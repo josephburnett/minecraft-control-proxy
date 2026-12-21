@@ -14,10 +14,11 @@ use crate::{Config, Error, Prompt};
 
 /// Minecraft for Android (gophertunnel `auth.AndroidConfig.ClientID`).
 pub const BEDROCK_CLIENT_ID: &str = "0000000048183522";
-/// Client id used for the Java edition sign-in. Defaults to the same Android Minecraft client:
-/// whether its tokens are accepted by `login_with_xbox` is checked by the live Java test and
-/// documented in README.md. Override with [`Config::java_client_id`] if needed.
-pub const JAVA_CLIENT_ID: &str = "0000000048183522";
+/// Client id used for the Java edition sign-in: the Minecraft Java launcher's Live client.
+/// `login_with_xbox` only accepts tokens from client ids registered for Java; the Android
+/// Bedrock client is refused with 403 "Invalid app registration". Override with
+/// [`Config::java_client_id`] if needed.
+pub const JAVA_CLIENT_ID: &str = "00000000402b5328";
 /// The one scope Xbox Live accepts for user authentication.
 pub const SCOPE: &str = "service::user.auth.xboxlive.com::MBI_SSL";
 /// User-Agent of XAL on Android (gophertunnel `auth.AndroidConfig.UserAgent`).

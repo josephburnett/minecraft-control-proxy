@@ -58,7 +58,7 @@ fn xas(token: &str, claims: Value) -> Value {
 fn write_live_cache(cache: &CacheDir, edition: &str, expires_in: i64) {
     let file = json!({
         "live": {
-            "client_id": live::BEDROCK_CLIENT_ID,
+            "client_id": if edition == "java" { live::JAVA_CLIENT_ID } else { live::BEDROCK_CLIENT_ID },
             "access_token": "cached-access",
             "refresh_token": "cached-refresh",
             "expires_at": now_unix() + expires_in,

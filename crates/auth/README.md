@@ -31,7 +31,7 @@ Java Minecraft token (24 h) is kept because `login_with_xbox` is rate-limited.
 
 | | |
 |---|---|
-| Client id | `0000000048183522` (Minecraft for Android, gophertunnel `auth.AndroidConfig`). This is both `live::BEDROCK_CLIENT_ID` and `live::JAVA_CLIENT_ID`. |
+| Client id | Bedrock: `0000000048183522` (Minecraft for Android, gophertunnel `auth.AndroidConfig`), `live::BEDROCK_CLIENT_ID`. Java: `00000000402b5328` (Minecraft Java launcher), `live::JAVA_CLIENT_ID`; `login_with_xbox` refuses the Android client with 403 "Invalid app registration". |
 | Scope | `service::user.auth.xboxlive.com::MBI_SSL` |
 | Start | `POST https://login.live.com/oauth20_connect.srf`, form `client_id`, `scope`, `response_type=device_code` -> `{user_code, device_code, verification_uri, expires_in, interval}` |
 | Poll | `POST https://login.live.com/oauth20_token.srf`, form `client_id`, `device_code`, `grant_type=urn:ietf:params:oauth:grant-type:device_code`. On `authorization_pending` keep polling. On `slow_down` add 5 s to the interval. `authorization_declined`, `access_denied` and `expired_token` mean `Denied`. |
