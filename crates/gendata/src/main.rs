@@ -204,9 +204,13 @@ fn java(reports: &Path, version_json: &Path, lang: &Path, crate_dir: &Path) -> S
         "minecraft:data_component_type",
         &data.join("data_components.txt"),
     );
+    let data_version = version["world_version"]
+        .as_i64()
+        .unwrap_or_else(|| fail("version.json has no world_version"));
     let npackets = gen_packets(
         &reports.join("packets.json"),
         protocol,
+        data_version,
         &data.join("packets.txt"),
     );
     let nlang = gen_lang(lang, &data.join("lang_en_us.txt"));
@@ -410,11 +414,15 @@ fn capitalize(s: &str) -> String {
 const STATES: [&str; 5] = ["handshake", "status", "login", "configuration", "play"];
 const DIRECTIONS: [&str; 2] = ["serverbound", "clientbound"];
 
-/// `packets.txt`: `protocol <n>`, then `<state> <direction> <id> <name>` per packet, by state,
-/// direction and id. Ids must be dense per state and direction.
-fn gen_packets(path: &Path, protocol: i64, out: &Path) -> usize {
+/// `packets.txt`: `protocol <n>`, `data_version <n>` (the world version, which structure files
+/// call `DataVersion`), then `<state> <direction> <id> <name>` per packet, by state, direction
+/// and id. Ids must be dense per state and direction.
+fn gen_packets(path: &Path, protocol: i64, data_version: i64, out: &Path) -> usize {
     let packets = read_json(path);
-    let mut lines = vec![format!("protocol {protocol}")];
+    let mut lines = vec![
+        format!("protocol {protocol}"),
+        format!("data_version {data_version}"),
+    ];
     for state in STATES {
         let Some(st) = packets.get(state) else {
             fail(format!("packets.json has no state {state}"))
@@ -440,13 +448,14 @@ fn gen_packets(path: &Path, protocol: i64, out: &Path) -> usize {
         }
     }
     write(out, &(lines.join("\n") + "\n"));
-    lines.len() - 1
+    lines.len() - 2
 }
 
 /// One bundled version, read back from `data/<name>/packets.txt`.
 struct Bundled {
     name: String,
     protocol: i64,
+    data_version: i64,
     /// `(state, direction)` -> names in wire id order.
     packets: BTreeMap<(usize, usize), Vec<String>>,
 }
@@ -466,6 +475,11 @@ fn read_bundled(dir: &Path) -> Bundled {
         .and_then(|l| l.strip_prefix("protocol "))
         .and_then(|p| p.parse().ok())
         .unwrap_or_else(|| fail(format!("{}: no protocol line", path.display())));
+    let data_version = lines
+        .next()
+        .and_then(|l| l.strip_prefix("data_version "))
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| fail(format!("{}: no data_version line", path.display())));
     let mut packets: BTreeMap<(usize, usize), Vec<String>> = BTreeMap::new();
     for line in lines.filter(|l| !l.is_empty()) {
         let f: Vec<&str> = line.split(' ').collect();
@@ -485,6 +499,7 @@ fn read_bundled(dir: &Path) -> Bundled {
     Bundled {
         name,
         protocol,
+        data_version,
         packets,
     }
 }
@@ -610,6 +625,7 @@ fn gen_index(crate_dir: &Path) {
         ));
         src.push(format!("    name: \"{d}\","));
         src.push(format!("    protocol: {},", v.protocol));
+        src.push(format!("    data_version: {},", v.data_version));
         for (field, file) in [
             ("packets", "packets.txt"),
             ("blocks", "blocks.txt"),

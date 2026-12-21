@@ -1,4 +1,5 @@
 protocol 777
+data_version 5023
 handshake serverbound 0 minecraft:intention
 status serverbound 0 minecraft:status_request
 status serverbound 1 minecraft:ping_request

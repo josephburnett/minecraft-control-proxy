@@ -28,7 +28,10 @@ pub use crate::supported::ALL;
 pub struct Sources {
     pub name: &'static str,
     pub protocol: i32,
-    /// `packets.txt`: `protocol <n>`, then `<state> <direction> <id> <name>` lines.
+    /// World version of the release (`DataVersion` in structure files).
+    pub data_version: i32,
+    /// `packets.txt`: `protocol <n>`, `data_version <n>`, then `<state> <direction> <id> <name>`
+    /// lines.
     pub packets: &'static str,
     pub blocks: &'static str,
     pub items: &'static str,
@@ -83,6 +86,11 @@ impl Version {
     /// Protocol version number (`777`).
     pub fn protocol(&self) -> i32 {
         self.src.protocol
+    }
+
+    /// World version (`DataVersion` of structure files saved in this release).
+    pub fn data_version(&self) -> i32 {
+        self.src.data_version
     }
 
     pub fn packets(&self) -> &PacketTable {
@@ -257,7 +265,11 @@ impl PacketTable {
                 to_wire[space.index()] = vec![-1; crate::packets::internal_names(space).len()];
             }
         }
-        for line in src.lines().skip(1).filter(|l| !l.is_empty()) {
+        for line in src
+            .lines()
+            .skip(1)
+            .filter(|l| !l.is_empty() && !l.starts_with("data_version "))
+        {
             let f: Vec<&str> = line.split(' ').collect();
             let [state, dir, wire, name] = f.as_slice() else {
                 panic!("{version}/packets.txt: bad line {line:?}");

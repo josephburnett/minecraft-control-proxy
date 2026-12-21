@@ -8,6 +8,7 @@ use crate::version::{Sources, Version};
 pub static V26_3: Version = Version::new(Sources {
     name: "26.3",
     protocol: 777,
+    data_version: 5023,
     packets: include_str!("../data/26.3/packets.txt"),
     blocks: include_str!("../data/26.3/blocks.txt"),
     items: include_str!("../data/26.3/items.txt"),
@@ -20,6 +21,7 @@ pub static V26_3: Version = Version::new(Sources {
 pub static V26_4_1: Version = Version::new(Sources {
     name: "26.4.1",
     protocol: 779,
+    data_version: 5141,
     packets: include_str!("../data/26.4.1/packets.txt"),
     blocks: include_str!("../data/26.4.1/blocks.txt"),
     items: include_str!("../data/26.4.1/items.txt"),

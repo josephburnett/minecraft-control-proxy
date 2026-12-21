@@ -12,7 +12,7 @@ Files in each directory:
 
 | File | Content |
 |---|---|
-| `packets.txt` | `protocol <n>`, then `<state> <direction> <id> <name>` per packet (`play clientbound 124 minecraft:system_chat`), from `packets.json`. Ids are dense per state and direction. |
+| `packets.txt` | `protocol <n>`, `data_version <n>` (the jar's `world_version`, written as `DataVersion` into saved structures), then `<state> <direction> <id> <name>` per packet (`play clientbound 124 minecraft:system_chat`), from `packets.json`. Ids are dense per state and direction. |
 | `blocks.txt` | One line per block: `name base_id default_id prop=v1,v2 ...`. Properties are sorted by name (Minecraft's `StateDefinition` order); state id = `base_id` + index over the cartesian product of the values, last property varying fastest. |
 | `items.txt` | `minecraft:item` names; line number (0-based) = protocol id. |
 | `entity_types.txt` | `minecraft:entity_type` names; line number = protocol id. |
