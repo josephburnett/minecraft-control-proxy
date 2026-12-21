@@ -1,35 +1,10 @@
-# Offline-mode servers for integration tests. Start with:
+# Offline-mode Java server for integration tests, on tcp 127.0.0.1:25570. Start with:
 #   docker compose -f test/compose.yml up -d
-# Bedrock: tcp+udp 127.0.0.1:19140 (NetherNet)   Java: tcp 127.0.0.1:25570
-# The Java release is MCBRIDGE_JAVA_VERSION (default 26.3), e.g.
-#   MCBRIDGE_JAVA_VERSION=26.4.1 docker compose -f test/compose.yml up -d java
-# Each release keeps its own world in test/data/java-<version>: a world opened by a newer
-# release cannot be opened by an older one.
-# Bedrock 1.26+ is NetherNet only (TCP signaling + UDP WebRTC on the server port) and defaults
-# allow-list to true, which offline mode forbids. The Bedrock service uses host networking so ICE
-# candidates are reachable; it listens on 19140 to leave 19132 free for the proxy.
-# World data lives in test/data (gitignored).
+# The release is MCBRIDGE_JAVA_VERSION (default 26.3), e.g.
+#   MCBRIDGE_JAVA_VERSION=26.4.1 docker compose -f test/compose.yml up -d
+# Each release keeps its own world in test/data/java-<version> (gitignored): a world opened by a
+# newer release cannot be opened by an older one.
 services:
-  bedrock:
-    image: itzg/minecraft-bedrock-server:latest
-    environment:
-      EULA: "TRUE"
-      ONLINE_MODE: "false"
-      SERVER_NAME: mcbridge-test
-      GAMEMODE: creative
-      LEVEL_TYPE: FLAT
-      DEFAULT_PLAYER_PERMISSION_LEVEL: operator
-      ALLOW_CHEATS: "true"
-      SERVER_PORT: "19140"
-      SERVER_PORTV6: "19141"
-      SERVER_UDP_PORTS: "19140"
-      ALLOW_LIST: "false"
-      TRANSPORT: nethernet
-      COMPRESSION_ALGORITHM: zlib
-    network_mode: host
-    volumes:
-      - ./data/bedrock:/data
-
   java:
     image: itzg/minecraft-server:java25
     environment:
