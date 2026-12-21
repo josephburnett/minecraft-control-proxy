@@ -15,7 +15,7 @@ entries with two `account` names and two sign-ins.
 
 ## 1. Connect
 
-- [ ] Start Claude Code in the repo so `.mcp.json` launches `mcbridge serve`. `status` tool reports
+- [ ] `make run`, then start Claude Code in the repo (`.mcp.json` attaches it to the running proxy). `status` tool reports
       `waiting_for_client` for each proxy.
 - [ ] Bedrock, Switch: open Play, Friends tab. The proxy appears as a LAN world with the upstream's name
       and player count (the proxy mirrors the upstream status). First join may show a trust prompt for the
