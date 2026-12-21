@@ -6,7 +6,7 @@
 //!
 //! Component data is **not** length-prefixed in clientbound packets, so skipping a component
 //! means knowing its format. This module knows the formats of the components that occur on
-//! ordinary items (verified against the 26.3 server's stream codecs); anything else yields
+//! ordinary items (verified against the 26.3 and 26.4.1 server jars' stream codecs); anything else yields
 //! [`Error::UnsupportedComponent`], after which the rest of the packet cannot be located.
 //! Added components keep their raw bytes so encoding is exact.
 
@@ -15,6 +15,9 @@ use crate::nbt;
 use crate::version::Version;
 
 const MAX_DEPTH: usize = 16;
+
+/// First protocol whose `tooltip_display` starts with a `split_lines` boolean (26.4.1).
+const TOOLTIP_SPLIT_LINES: i32 = 779;
 
 /// Data component patch: added components (type id and raw encoded data) and removed types.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -282,7 +285,8 @@ fn skip_component(r: &mut Reader<'_>, id: i32, depth: usize) -> Result<()> {
         | "recipes"
         | "lock"
         | "container_loot"
-        | "bucket_entity_data" => nbt::skip_network(r),
+        | "bucket_entity_data"
+        | "dispense_behavior" => nbt::skip_network(r),
         // VarInt (plain ints, enums by id, registry references).
         "max_stack_size"
         | "max_damage"
@@ -326,8 +330,12 @@ fn skip_component(r: &mut Reader<'_>, id: i32, depth: usize) -> Result<()> {
             r.varint().map(drop)
         }),
         "tooltip_display" => {
+            // 26.4 put `split_lines` before `hide_tooltip`.
+            if r.version().since(TOOLTIP_SPLIT_LINES) {
+                r.bool()?;
+            }
             r.bool()?;
-            skip_list(r, |r| r.varint().map(drop))
+            skip_list(r, |r| r.varint().map(drop)) // hidden component types
         }
         "custom_model_data" => {
             skip_list(r, |r| r.f32().map(drop))?;
@@ -583,6 +591,38 @@ mod tests {
         assert_eq!(
             ItemStack::read_slot(&mut Reader::new(&w.buf)),
             Err(Error::UnsupportedComponent(9999))
+        );
+    }
+
+    #[test]
+    fn layouts_of_26_4_1() {
+        // tooltip_display gained `split_lines` ahead of 26.3's two fields; dispense_behavior
+        // (new) has no stream codec, so it travels as network NBT.
+        let new = crate::version::by_protocol(779).unwrap();
+        let id = |n: &str| new.data_components().id(n).unwrap() as i32;
+        let mut nbt = Writer::new();
+        nbt::write_network(
+            &mut nbt,
+            &nbt::Value::Compound(vec![("type".into(), nbt::Value::String("x".into()))]),
+        );
+        let mut w = Writer::new();
+        w.varint(1).varint(1).length(2).length(0);
+        w.varint(id("minecraft:tooltip_display"))
+            .bool(true)
+            .bool(false)
+            .length(1)
+            .varint(3);
+        w.varint(id("minecraft:dispense_behavior")).bytes(&nbt.buf);
+        let mut r = Reader::with_version(&w.buf, new);
+        let s = ItemStack::read_slot(&mut r).unwrap().unwrap();
+        r.finish().unwrap();
+        assert_eq!(
+            s.components.get(new, "minecraft:tooltip_display"),
+            Some(&[1, 0, 1, 3][..])
+        );
+        assert_eq!(
+            s.components.get(new, "minecraft:dispense_behavior"),
+            Some(&nbt.buf[..])
         );
     }
 
