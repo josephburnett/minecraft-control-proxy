@@ -1,8 +1,8 @@
 //! Small HTTP/1.1 client: TLS via rustls, `Content-Length` and chunked bodies, redirects,
-//! JSON helpers. Implemented by the auth agent (it is the only consumer).
+//! JSON helpers.
 //!
 //! One connection per request (`Connection: close`), no pooling, no compression. That is all the
-//! handful of sign-in and Realms calls need.
+//! handful of sign-in and Realms calls (and `gendata`'s downloads) need.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -133,13 +133,6 @@ impl Request {
     pub fn max_body(mut self, bytes: usize) -> Request {
         self.max_body = Some(bytes);
         self
-    }
-    /// First value of a request header, matched case-insensitively.
-    pub fn header_value(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
     }
 }
 
