@@ -37,8 +37,13 @@ pub const EXTENSION: &str = "schem";
 /// Check and normalize a structure name (see the module documentation).
 pub fn sanitize(name: &str) -> Result<String, Error> {
     let mut n = name.trim();
-    if n.len() > 6 && n[n.len() - 6..].eq_ignore_ascii_case(".schem") {
-        n = n[..n.len() - 6].trim_end();
+    if let Some(cut) = n
+        .len()
+        .checked_sub(6)
+        .filter(|&i| i > 0 && n.is_char_boundary(i))
+        && n[cut..].eq_ignore_ascii_case(".schem")
+    {
+        n = n[..cut].trim_end();
     }
     let bad = |why: &str| Err(Error::Invalid(format!("structure name {name:?} {why}")));
     if n.is_empty() {
@@ -620,6 +625,9 @@ mod tests {
         assert_eq!(sanitize("House.SCHEM").unwrap(), "House");
         assert_eq!(sanitize("My House (1)").unwrap(), "My House (1)");
         assert_eq!(sanitize("tower.v2").unwrap(), "tower.v2");
+        // A multi-byte name whose last six bytes do not start on a character boundary.
+        assert_eq!(sanitize("ééééé").unwrap(), "ééééé");
+        assert_eq!(sanitize("маяк.schem").unwrap(), "маяк");
         for bad in [
             "",
             "   ",
