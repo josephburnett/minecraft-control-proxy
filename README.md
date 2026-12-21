@@ -71,7 +71,18 @@ Diagnostics: `mcbridge ping bedrock <host:port>`, `mcbridge ping java <host[:por
 ## MCP tools
 
 `status`, `run_commands`, `build`, `place_blocks`, `blocks`, `teleport`, `players`, `entities`,
-`inventory`, `chat`, `events`. Pass `target` only when several proxies run.
+`inventory`, `chat`, `events`, `structure_save`, `structure_list`, `structure_paste`. Pass `target`
+only when several proxies run.
+
+**Structures** (Java) are Sponge Schematic files (`.schem`, the format WorldEdit and most schematic sites
+use) in `structures/` beside the config (`structures_dir` to move it; the directory is gitignored).
+`structure_save` copies a box of loaded blocks into one, `structure_paste` puts one back anywhere, rotated
+or mirrored, and `structure_list` shows what is there. A `.schem` downloaded from the web works once it is
+copied into the directory. Saving a site before building on it gives an undo: paste it back with
+`skip_air: false`. Chest contents, sign text and entities in a file are not pasted.
+
+`build` and `structure_paste` keep their "Successfully filled" lines out of the player's chat on Java
+(`run_commands` does with `quiet: true`); the output still comes back to Claude.
 
 ## Develop
 

@@ -63,7 +63,9 @@ sessions.
 ## Relay model (both editions)
 
 The proxy terminates encryption on both legs, so it must complete the login handshake with each side itself.
-Everything after login is relayed raw.
+Everything after login is relayed raw. The one exception is the explicit purpose of an action: the
+feedback of a quiet command the proxy injected is not forwarded to the game client (see
+[Quiet commands](#quiet-commands)).
 
 **Lockstep handshake.** When a game client connects, the proxy immediately dials upstream. Each leg completes
 only the part of the handshake that is cryptographically bound to the proxy:
@@ -146,10 +148,13 @@ Designed for three goals: run sequences of commands, build large things quickly,
 | Tool | Purpose |
 |---|---|
 | `status` | Connection state per proxy, player identity, position, dimension, health, game mode, server. |
-| `run_commands` | Execute an ordered list of commands as the player. Returns per-command output, success and timing. Options: `stop_on_error`, `delay_ms`, `target` (which proxy). |
-| `build` | Compile a structure into the fewest `/fill` and `/setblock` commands and execute them. Input: shapes (`box`, `hollow_box`, `sphere`, `cylinder`, `line`; a plane is a one-thick box) and explicit block lists. Options: dry run, verify against the world model after building, delay between commands. |
+| `run_commands` | Execute an ordered list of commands as the player. Returns per-command output, success and timing. Options: `stop_on_error`, `delay_ms`, `quiet` (default false), `target` (which proxy). |
+| `build` | Compile a structure into the fewest `/fill` and `/setblock` commands and execute them. Input: shapes (`box`, `hollow_box`, `sphere`, `cylinder`, `line`; a plane is a one-thick box) and explicit block lists. Options: dry run, verify against the world model after building, delay between commands, `quiet` (default true). |
+| `structure_save` | Save a box of loaded blocks (`from`, `to` inclusive, `dimension`) as a named Sponge schematic; `overwrite` to replace one. Java. |
+| `structure_list` | Structures in `structures_dir` with size, non-air blocks, palette size, data version and the block entities / entities they carry. |
+| `structure_paste` | Paste a structure with its minimum corner at `position` after `rotate` (0/90/180/270 clockwise from above) and `mirror` (none/x/z), through the build compiler. Options: `skip_air` (default true), `dry_run`, `verify`, `delay_ms`, `stop_on_error`, `quiet` (default true). Java. |
 | `place_blocks` | Faithful client-packet block placement for detail work (Bedrock). |
-| `blocks` | World queries: `at`, `region` (run-length encoded), `find` (by name, radius), `surface` (highest block). |
+| `blocks` | World queries: `at`, `region` (run-length encoded), `find` (by name, radius), `surface` (highest block), `heightmap` (column heights over a rectangle of up to 128 by 128 as rows of numbers; `ground` looks through trees and plants). |
 | `teleport` | Teleport the player (a `/tp` through `run_commands` semantics with position confirmation from the stream). |
 | `players` | Online players. |
 | `entities` | Nearby tracked entities with positions. |
@@ -159,6 +164,66 @@ Designed for three goals: run sequences of commands, build large things quickly,
 
 Every tool takes an optional `target` naming a proxy from the config when more than one is running; with one
 proxy it is omitted.
+
+### Structures
+
+Files are Sponge Schematics (`crates/core/src/schematic.rs`, spec at
+https://github.com/SpongePowered/Schematic-Specification): gzip-compressed NBT, version 3 written,
+versions 1 to 3 read, palette plus varint block indices in `x + z * Width + y * Width * Length` order.
+Writing records the session's `DataVersion` (Java's `world_version`, bundled per release) and
+`Metadata` (`Name`, `Author`, `Date`), no block entities, entities or biomes. NBT lives in `mccore::nbt`,
+shared with the Java protocol; gzip is flate2 (rust backend). Legacy MCEdit `.schematic` files, vanilla
+structure-block `.nbt` files and Litematica files are not read. Blocks are not upgraded between game
+versions: a paste reports a `note` when the file's data version differs from the server's, and blocks
+whose names changed fail like any unknown block.
+
+Names (`crates/core/src/structures.rs`) are file names without `.schem`: no `/`, `\`, `:`, NUL or control
+characters, no leading dot, at most 100 characters. Any file in `structures_dir` with such a name and a
+`.schem` extension (any case) can be pasted, including downloaded ones. `structure_save` reads only the world
+model (it refuses if any block of the box is unloaded or an unknown state, or the box is over 1048576
+blocks) and writes through a temporary file.
+
+Paste places blocks in phases so supports exist first: air (only with `skip_air: false`), ordinary blocks,
+falling blocks (sand, gravel, concrete powder, anvils, scaffolding) bottom layer first, attached blocks
+(torches, lanterns, ladders, vines, buttons, levers, signs, banners, carpets, pressure plates, rails,
+redstone, plants, candles, snow layers, coral, chains, ...) bottom layer first, two-block blocks (anything
+with `half=lower/upper` or `part=foot/head`: doors, beds, tall plants) as one `setblock` per half with the
+partner directly after, fluids last. Hanging blocks (a lantern under a chain, vines hanging down) are
+placed bottom-up like the rest, before their support: this works because vanilla checks a block's support
+when the support's position changes and `/setblock` does not check the placed block itself, but a block
+that rechecks on any neighbour change could drop if a neighbour is set between it and its support. Not
+handled: block updates the server performs afterwards (fences reconnect to what is around the paste,
+stairs reshape, redstone updates, water flows into gaps the file leaves as air under `skip_air`), and
+blocks outside the phase lists that need support (they are placed as ordinary blocks).
+
+Rotation and mirroring (`crates/core/src/transform.rs`) transform positions and these Java properties:
+`facing` (horizontal values), `axis`, `rotation` (0-15), the `north`/`east`/`south`/`west` side
+properties of fences, panes, walls, redstone, vines, lichen, mushroom blocks and the like, stair `shape`
+(left and right swap under a mirror), rail `shape` (straight, ascending and curves), door `hinge` and chest
+`type` (swap under a mirror) and `orientation` (crafter, jigsaw). Not transformed: directional data
+inside block entities (structure block rotation, for instance; block entities are not placed anyway) and
+modded blocks whose directional properties use other names. Properties without a horizontal direction
+(`half`, `face`, `attachment`, `vertical_direction`, `tilt`, `up`/`down`, piston `type`) pass through
+unchanged, which is correct for them. The transform tests check that four quarter turns, two half turns and mirroring twice are the
+identity and that a half turn equals mirror x then mirror z, for every handled property.
+
+### Quiet commands
+
+`build` and `structure_paste` (and `run_commands` with `quiet: true`) call `Backend::run_command_quiet`. On
+Java (`crates/java/src/quiet.rs`) the relay withholds a clientbound `system_chat` from the game client when
+all of these hold: a quiet command's collection window is open (armed right before the command is written,
+closed when its collection ends, at most one at a time); the game client has not sent a command of its own
+during the window or in the 5 s before it; the line is not an action-bar overlay; its translation key (top
+level, or the first child, where the server wraps failures in a red component) is the command's own
+(`commands.<name>.*`, `tp` mapping to `teleport`, ...) or a generic command error (`command.unknown.*`,
+`command.expected.*`, `command.exception`, `command.failed`, `argument(s).*`, `parsing.*`,
+`permissions.requires.*`), or it is the second line of a syntax error (containing
+`command.context.here`); and the window has withheld fewer than 8 lines. Withheld packets are still
+observed, so the tool result has the output. Player chat, other operators' broadcasts (`chat.type.admin`),
+plain-text plugin messages, late feedback and wrappers such as `execute` are never withheld. The one
+misattribution left is a line with exactly those keys from another source (a plugin sending vanilla
+command texts, a command block whose output goes to this player) inside a window of about 100 ms. Bedrock
+does not implement it: `run_command_quiet` falls back to `run_command` and results report `quiet: false`.
 
 ## Bedrock specifics (`crates/nethernet`, `crates/bedrock`)
 
@@ -285,7 +350,9 @@ configured accounts can use the proxy's upstream identity.
 
 Additional per-proxy fields: `account` (a named sign-in; its tokens live in `<auth_dir>/<account>/`, so
 two devices playing at once use two proxies with two accounts), `offline` (self-signed login for
-offline-mode test servers). Top level: `auth_dir` (default `.auth`).
+offline-mode test servers). Top level: `auth_dir` (default `.auth`), `socket` (default `mcbridge.sock`),
+`structures_dir` (default `structures`, created when the first structure is saved). Relative paths are
+resolved against the config file's directory.
 
 Subcommands: `serve` (default, proxies plus MCP on the socket), `connect` (stdio relay to a running `serve`), `auth <edition> [--account NAME]` (interactive device-code
 login), `realms <edition>` (list reachable Realms), `ping <edition> <address>` (status query).

@@ -1,6 +1,7 @@
 {
   "log": "mcbridge.log",
   "auth_dir": ".auth",
+  "structures_dir": "structures",
   "proxies": [
     {
       "name": "realm",
