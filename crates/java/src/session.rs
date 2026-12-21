@@ -1,7 +1,8 @@
 //! Per-leg connection state and the two login legs.
 //!
 //! The proxy terminates encryption and compression on both legs, so it completes the part of
-//! the login handshake that is bound to itself with each side, in lockstep:
+//! the login handshake that is bound to itself with each side, in lockstep. Protocol 777
+//! (26.3), the RSA handshake:
 //!
 //! ```text
 //!  client                      proxy                         server
@@ -17,11 +18,38 @@
 //!  configuration and play: relayed raw by [`crate::relay`]
 //! ```
 //!
-//! The client leg never gets `LoginCompression`: an uncompressed stream is valid and is the
-//! lowest-latency option. Every step waits at most [`STEP_TIMEOUT`].
+//! Protocol 779 (26.4), the X25519 exchange of [`crate::kex`] (`docs/JAVA-LOGIN-779.md`):
+//!
+//! ```text
+//!  client                      proxy                         server
+//!  Intention, Hello  ------->  [online_mode: key / key with a fresh X25519 key, session
+//!                               server hasJoined, apply_options(encryption) /
+//!                               options_applied, then the client leg is encrypted;
+//!                               offline: nothing, like a vanilla offline server]
+//!                              Intention, Hello ->
+//!                              <- key   [session server join]   key ->
+//!                              <- apply_options   options_applied ->   (upstream encrypted)
+//!                              <- setup_compression (threshold remembered)
+//!                  <-------    <- custom_query / cookie_request (relayed raw both ways)
+//!                  <-------    <- login_finished (options byte rewritten to 0)
+//!  login_acknowledged ---->    -> login_acknowledged (relayed raw; upstream compressed after it)
+//!  configuration and play: relayed raw by [`crate::relay`]
+//! ```
+//!
+//! The client leg is never compressed: an uncompressed stream is valid and is the
+//! lowest-latency option. In 777 that means not sending `LoginCompression`; in 779 the last
+//! byte of `login_finished` tells the client whether to compress, so that one byte is cleared
+//! on the way to the client (the only login packet the proxy alters; everything after login is
+//! relayed unaltered). Every step waits at most [`STEP_TIMEOUT`].
+//!
+//! At debug level every login packet of both legs is logged by name and size (never contents).
+//! A failure on either leg reaches the game client as a login disconnect with the reason, as
+//! long as the client is still in the login state.
 
+use crate::codec::{self, Reader, Writer};
 use crate::crypto::{self, ServerKey};
 use crate::frame::{Inbound, Outbound};
+use crate::kex::{self, KexPacket, Role, SessionKeys};
 use crate::packets::handshake::{Intent, Intention};
 use crate::packets::ids;
 use crate::packets::login::{
@@ -30,6 +58,7 @@ use crate::packets::login::{
 use crate::packets::{Direction, GameProfile, Packet, Space, split_id};
 use crate::version::{self, Version};
 use mccore::{BoxFuture, Error};
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -90,6 +119,31 @@ where
         let bytes = packet
             .encode_for(self.version)
             .map_err(|e| Error::Protocol(format!("to {}: {e}", self.peer)))?;
+        self.trace_sent(P::SPACE.direction, &bytes);
+        self.send(&bytes).await
+    }
+
+    /// Encode a 779 key exchange packet ([`crate::kex`]) under this leg's wire id for the
+    /// login packet `internal` travelling `dir`, and send it.
+    pub async fn send_kex<P: KexPacket>(
+        &mut self,
+        dir: Direction,
+        internal: i32,
+        packet: &P,
+    ) -> Result<(), Error> {
+        let space = Space::new(Phase::Login, dir);
+        let Some(wire) = self.version.wire_id(space, internal) else {
+            let e = codec::Error::NotInVersion {
+                packet: crate::packets::internal_name(space, internal).unwrap_or("?"),
+                version: self.version.name(),
+            };
+            return Err(Error::Protocol(format!("to {}: {e}", self.peer)));
+        };
+        let mut w = Writer::with_capacity(96);
+        w.varint(wire);
+        packet.encode_body(&mut w);
+        let bytes = w.into_inner();
+        self.trace_sent(dir, &bytes);
         self.send(&bytes).await
     }
 
@@ -99,6 +153,53 @@ where
         let (wire, _) =
             split_id(packet).map_err(|e| Error::Protocol(format!("from {}: {e}", self.peer)))?;
         Ok(self.version.internal_id(Space::new(self.phase, dir), wire))
+    }
+
+    /// Resource name of a packet of the current phase travelling `dir`, for logs.
+    pub fn packet_name(&self, dir: Direction, packet: &[u8]) -> &'static str {
+        let space = Space::new(self.phase, dir);
+        split_id(packet)
+            .ok()
+            .and_then(|(wire, _)| {
+                crate::packets::internal_name(space, self.version.internal_id(space, wire))
+            })
+            .unwrap_or("unknown packet")
+    }
+
+    /// Debug log of a login-time packet we are about to send: name and size only.
+    fn trace_sent(&self, dir: Direction, packet: &[u8]) {
+        if log::log_enabled!(log::Level::Debug)
+            && matches!(self.phase, Phase::Handshake | Phase::Login)
+        {
+            log::debug!(
+                "login: proxy -> {}: {} ({} bytes)",
+                self.peer,
+                self.packet_name(dir, packet),
+                packet.len()
+            );
+        }
+    }
+
+    /// [`recv`](Self::recv) for login steps: the packet travels `dir` and is logged at debug
+    /// level by name and size.
+    pub async fn recv_step(&mut self, dir: Direction, what: &str) -> Result<Vec<u8>, Error> {
+        let p = self.recv(what).await.inspect_err(|e| {
+            log::debug!("login: {e}");
+        })?;
+        log::debug!(
+            "login: {} -> proxy: {} ({} bytes)",
+            self.peer,
+            self.packet_name(dir, &p),
+            p.len()
+        );
+        Ok(p)
+    }
+
+    /// [`send`](Self::send) for login steps: a raw packet travelling `dir`, logged at debug
+    /// level by name and size.
+    pub async fn send_step(&mut self, dir: Direction, packet: &[u8]) -> Result<(), Error> {
+        self.trace_sent(dir, packet);
+        self.send(packet).await
     }
 
     /// Next packet, waiting at most [`STEP_TIMEOUT`]. EOF is an error naming `what`.
@@ -128,10 +229,56 @@ where
         }
     }
 
+    /// Switch on the 779 encryption for both directions of this leg, as `role`'s end.
+    pub fn encrypt_with(&mut self, keys: &SessionKeys, role: Role) {
+        let (inbound, outbound) = match role {
+            Role::Server => (keys.client_to_server(), keys.server_to_client()),
+            Role::Client => (keys.server_to_client(), keys.client_to_server()),
+        };
+        self.inbound
+            .enable_encryption_with_iv(&inbound.key, &inbound.iv);
+        self.outbound
+            .enable_encryption_with_iv(&outbound.key, &outbound.iv);
+        log::debug!("login: {} leg encrypted from here on", self.peer);
+    }
+
+    /// Switch compression on or off for both directions of this leg.
+    pub fn compress_with(&mut self, threshold: Option<usize>) {
+        self.inbound.set_compression(threshold);
+        self.outbound.set_compression(threshold);
+        log::debug!(
+            "login: {} leg compression threshold {threshold:?} from here on",
+            self.peer
+        );
+    }
+
     /// Best-effort close: half-close our side so queued bytes are delivered before FIN.
     pub async fn close(&mut self) {
         let _ = tokio::time::timeout(Duration::from_secs(1), self.writer.shutdown()).await;
     }
+}
+
+/// The fields of a 779 key exchange packet whose id was already matched through the leg's
+/// version.
+pub fn kex_decode<P: KexPacket>(packet: &[u8]) -> codec::Result<P> {
+    let (_, body) = split_id(packet)?;
+    let mut r = Reader::new(body);
+    let p = P::decode_body(&mut r)?;
+    r.finish()?;
+    Ok(p)
+}
+
+/// A 779 `login_finished`: the packet as before plus exactly one trailing options byte.
+pub fn decode_login_finished_779(
+    v: &'static Version,
+    packet: &[u8],
+) -> codec::Result<(LoginFinished, u8)> {
+    let (_, body) = split_id(packet)?;
+    let mut r = Reader::with_version(body, v);
+    let finished = LoginFinished::decode_body(&mut r)?;
+    let options = r.u8()?;
+    r.finish()?;
+    Ok((finished, options))
 }
 
 /// Read the client's `Intention` (first packet on every connection).
@@ -147,6 +294,15 @@ where
         Intent::Status => Phase::Status,
         Intent::Login | Intent::Transfer => Phase::Login,
     };
+    if leg.phase == Phase::Login {
+        log::debug!(
+            "login: {} -> proxy: minecraft:intention ({} bytes, protocol {}, {:?})",
+            leg.peer,
+            p.len(),
+            intention.protocol_version,
+            intention.intent
+        );
+    }
     Ok(intention)
 }
 
@@ -194,7 +350,8 @@ pub struct ClientAuth {
     pub online_mode: bool,
     /// Dashless profile UUIDs allowed to connect; empty allows anyone.
     pub allow_identities: Vec<String>,
-    /// The proxy's RSA key (required when `online_mode`).
+    /// The proxy's RSA key (required when `online_mode` and the client speaks a protocol
+    /// before 779; later protocols use a fresh X25519 key per login).
     pub key: Option<Arc<ServerKey>>,
     pub has_joined: HasJoinedFn,
 }
@@ -235,10 +392,23 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    log::debug!("login: refusing {}: {message}", leg.peer);
     // `login_disconnect` is id 0 with the same layout in every version.
     let _ = leg.send_packet(&LoginDisconnect::plain(message)).await;
     leg.close().await;
     Error::Protocol(format!("client refused: {message}"))
+}
+
+/// A login failure the game client is told about with a login disconnect.
+struct Refusal(String);
+
+impl From<Error> for Refusal {
+    fn from(e: Error) -> Refusal {
+        Refusal(match e {
+            Error::Io(m) | Error::Protocol(m) => m,
+            other => other.to_string(),
+        })
+    }
 }
 
 /// Client leg after `Intention`: read `Hello`, authenticate (online mode) and check the allow
@@ -252,52 +422,101 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let p = leg.recv("login hello").await?;
-    let hello = match Hello::decode_for(leg.version, &p) {
-        Ok(h) => h,
-        Err(e) => {
-            let msg = format!("bad login hello: {e}");
-            return Err(refuse(&mut leg, &msg).await);
-        }
-    };
+    match client_login(&mut leg, &intention, auth).await {
+        Ok((hello, verified)) => Ok(ClientHello {
+            leg,
+            intention,
+            hello,
+            verified,
+        }),
+        Err(Refusal(msg)) => Err(refuse(&mut leg, &msg).await),
+    }
+}
+
+async fn client_login<R, W>(
+    leg: &mut Leg<R, W>,
+    intention: &Intention,
+    auth: &ClientAuth,
+) -> Result<(Hello, Option<auth::java::Profile>), Refusal>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    use Direction::{Clientbound, Serverbound};
+    let p = leg.recv_step(Serverbound, "login hello").await?;
+    let hello =
+        Hello::decode_for(leg.version, &p).map_err(|e| Refusal(format!("bad login hello: {e}")))?;
     let mut verified = None;
     if auth.online_mode {
-        let Some(key) = auth.key.clone() else {
-            return Err(refuse(&mut leg, "proxy has no RSA key for online mode").await);
-        };
-        let token = crypto::new_verify_token();
-        let req = EncryptionRequest {
-            server_id: String::new(),
-            public_key: key.public_der().to_vec(),
-            verify_token: token.to_vec(),
-            should_authenticate: true,
-        };
-        leg.send_packet(&req).await?;
-        let p = leg.recv("encryption response").await?;
-        let resp = match Key::decode_for(leg.version, &p) {
-            Ok(k) => k,
-            Err(e) => {
-                let msg = format!("bad encryption response: {e}");
-                return Err(refuse(&mut leg, &msg).await);
+        // What the session server is asked about: the hash or digest bound to this exchange.
+        let server_id = if leg.version.since(kex::FIRST_PROTOCOL) {
+            // 779: X25519 exchange. `key` and `apply_options` / `options_applied` are
+            // plaintext; the session server is asked between them.
+            let exchange = kex::ServerExchange::new(
+                &kex::KeyPair::generate(),
+                intention.protocol_version,
+                &hello.name,
+                true,
+            )
+            .map_err(|e| Refusal(e.to_string()))?;
+            leg.send_kex(
+                Clientbound,
+                ids::login::clientbound::KEY,
+                &exchange.request(),
+            )
+            .await?;
+            let p = leg.recv_step(Serverbound, "key").await?;
+            if leg.internal_id(Serverbound, &p)? != ids::login::serverbound::KEY {
+                let name = leg.packet_name(Serverbound, &p);
+                return Err(Refusal(format!("expected the login key, got {name}")));
             }
-        };
-        let secret = match key.open_response(&resp.shared_secret, &resp.verify_token, &token) {
-            Ok(s) => s,
-            Err(e) => {
-                let msg = format!("encryption failed: {e}");
-                return Err(refuse(&mut leg, &msg).await);
+            let reply: kex::ServerboundKey =
+                kex_decode(&p).map_err(|e| Refusal(format!("bad login key: {e}")))?;
+            let keys = exchange
+                .finish(&reply)
+                .map_err(|e| Refusal(format!("encryption failed: {e}")))?;
+            let profile = check_joined(auth, &hello.name, keys.session_digest()).await?;
+            verified = Some(profile);
+            leg.send_kex(
+                Clientbound,
+                ids::login::clientbound::APPLY_OPTIONS,
+                &kex::ApplyOptions {
+                    options: kex::FLAG_ENCRYPTION,
+                },
+            )
+            .await?;
+            let p = leg.recv_step(Serverbound, "options_applied").await?;
+            if leg.internal_id(Serverbound, &p)? != ids::login::serverbound::OPTIONS_APPLIED {
+                let name = leg.packet_name(Serverbound, &p);
+                return Err(Refusal(format!("expected options_applied, got {name}")));
             }
+            leg.encrypt_with(&keys, Role::Server);
+            None
+        } else {
+            let Some(key) = auth.key.clone() else {
+                return Err(Refusal("proxy has no RSA key for online mode".into()));
+            };
+            let token = crypto::new_verify_token();
+            let req = EncryptionRequest {
+                server_id: String::new(),
+                public_key: key.public_der().to_vec(),
+                verify_token: token.to_vec(),
+                should_authenticate: true,
+            };
+            leg.send_packet(&req).await?;
+            let p = leg.recv_step(Serverbound, "encryption response").await?;
+            let resp = Key::decode_for(leg.version, &p)
+                .map_err(|e| Refusal(format!("bad encryption response: {e}")))?;
+            let secret = key
+                .open_response(&resp.shared_secret, &resp.verify_token, &token)
+                .map_err(|e| Refusal(format!("encryption failed: {e}")))?;
+            leg.inbound.enable_encryption(&secret);
+            leg.outbound.enable_encryption(&secret);
+            log::debug!("login: {} leg encrypted from here on", leg.peer);
+            Some(crypto::server_hash("", &secret, key.public_der()))
         };
-        leg.inbound.enable_encryption(&secret);
-        leg.outbound.enable_encryption(&secret);
-        let hash = crypto::server_hash("", &secret, key.public_der());
-        match (auth.has_joined)(hello.name.clone(), hash).await {
-            Ok(profile) => verified = Some(profile),
-            Err(e) => {
-                log::warn!("session server rejected {}: {e}", hello.name);
-                let msg = format!("Failed to verify username with the session server: {e}");
-                return Err(refuse(&mut leg, &msg).await);
-            }
+        if let Some(hash) = server_id {
+            verified = Some(check_joined(auth, &hello.name, &hash).await?);
         }
     }
     let id = verified
@@ -307,15 +526,32 @@ where
     if !auth.allow_identities.is_empty() && !auth.allow_identities.iter().any(|a| dashless(a) == id)
     {
         log::warn!("refusing {} ({id}): not in allow_identities", hello.name);
-        let msg = format!("{} is not allowed to use this proxy", hello.name);
-        return Err(refuse(&mut leg, &msg).await);
+        return Err(Refusal(format!(
+            "{} is not allowed to use this proxy",
+            hello.name
+        )));
     }
-    Ok(ClientHello {
-        leg,
-        intention,
-        hello,
-        verified,
-    })
+    Ok((hello, verified))
+}
+
+async fn check_joined(
+    auth: &ClientAuth,
+    name: &str,
+    server_id: &str,
+) -> Result<auth::java::Profile, Refusal> {
+    log::debug!("login: asking the session server whether {name} joined");
+    match (auth.has_joined)(name.to_owned(), server_id.to_owned()).await {
+        Ok(profile) => {
+            log::debug!("login: session server confirmed {name}");
+            Ok(profile)
+        }
+        Err(e) => {
+            log::warn!("session server rejected {name}: {e}");
+            Err(Refusal(format!(
+                "Failed to verify username with the session server: {e}"
+            )))
+        }
+    }
 }
 
 /// Who the proxy logs in upstream as.
@@ -346,14 +582,36 @@ fn parse_profile_uuid(id: &str) -> Result<Uuid, Error> {
     Uuid::parse_str(id).map_err(|e| Error::Protocol(format!("account profile id {id:?}: {e}")))
 }
 
+/// How the upstream login failed.
+enum DialError {
+    /// The client is still in the login state: tell it with a login disconnect.
+    Tell(String),
+    /// The client already has its answer (the server's own disconnect) or has left the login
+    /// state.
+    Quiet(Error),
+}
+
+/// A failure of the upstream leg itself, worded for the player.
+fn upstream_failed(e: impl std::fmt::Display) -> DialError {
+    DialError::Tell(format!("mcbridge: login to the server failed: {e}"))
+}
+
+/// A failure of the client leg during the relayed steps (the client may be gone, but a
+/// disconnect is attempted anyway).
+fn client_failed(e: Error) -> DialError {
+    DialError::Tell(format!("mcbridge: login failed: {e}"))
+}
+
 /// Upstream leg: log in as `identity` while relaying the login steps the client must see.
 ///
-/// On success the server's `LoginFinished` has been forwarded raw to the client, the client's
-/// `LoginAcknowledged` forwarded raw upstream, and both legs are in the configuration state.
-/// When the server refuses, its `LoginDisconnect` is forwarded raw to the client.
+/// On success the server's `LoginFinished` has been forwarded to the client (raw; in 779 with
+/// its options byte cleared), the client's `LoginAcknowledged` forwarded raw upstream, and both
+/// legs are in the configuration state. When the server refuses, its `LoginDisconnect` is
+/// forwarded raw to the client; any other failure reaches the client as a login disconnect
+/// with the reason.
 pub async fn dial_upstream<CR, CW, UR, UW>(
     client: &mut ClientHello<CR, CW>,
-    mut up: Leg<UR, UW>,
+    up: Leg<UR, UW>,
     target: &UpstreamTarget,
     identity: &Identity,
 ) -> Result<UpstreamReady<UR, UW>, Error>
@@ -363,10 +621,36 @@ where
     UR: AsyncRead + Unpin,
     UW: AsyncWrite + Unpin,
 {
+    match upstream_login(client, up, target, identity).await {
+        Ok(ready) => Ok(ready),
+        Err(DialError::Quiet(e)) => {
+            log::debug!("login: failed: {e}");
+            Err(e)
+        }
+        Err(DialError::Tell(msg)) => {
+            refuse(&mut client.leg, &msg).await;
+            Err(Error::Protocol(msg))
+        }
+    }
+}
+
+async fn upstream_login<CR, CW, UR, UW>(
+    client: &mut ClientHello<CR, CW>,
+    mut up: Leg<UR, UW>,
+    target: &UpstreamTarget,
+    identity: &Identity,
+) -> Result<UpstreamReady<UR, UW>, DialError>
+where
+    CR: AsyncRead + Unpin,
+    CW: AsyncWrite + Unpin,
+    UR: AsyncRead + Unpin,
+    UW: AsyncWrite + Unpin,
+{
+    use Direction::{Clientbound, Serverbound};
     let hello = match identity {
         Identity::Account(acct) => Hello {
             name: acct.profile().name.clone(),
-            uuid: parse_profile_uuid(&acct.profile().id)?,
+            uuid: parse_profile_uuid(&acct.profile().id).map_err(upstream_failed)?,
         },
         Identity::Offline => client.hello.clone(),
     };
@@ -379,103 +663,230 @@ where
     // Both legs speak the client's version.
     up.version = client.leg.version;
     let v = up.version;
-    up.send_packet(&intention).await?;
+    up.send_packet(&intention).await.map_err(upstream_failed)?;
     up.phase = Phase::Login;
-    up.send_packet(&hello).await?;
+    up.send_packet(&hello).await.map_err(upstream_failed)?;
+
+    // 779: the keys of the exchange until `apply_options` switches encryption on, and the
+    // threshold `setup_compression` announced until `login_finished` switches compression on.
+    let mut keys: Option<SessionKeys> = None;
+    let mut announced: Option<Option<usize>> = None;
 
     loop {
-        let p = up.recv("login reply").await?;
-        let id = up.internal_id(Direction::Clientbound, &p)?;
+        let p = up
+            .recv_step(Clientbound, "login reply")
+            .await
+            .map_err(upstream_failed)?;
+        let id = up.internal_id(Clientbound, &p).map_err(upstream_failed)?;
         use ids::login::clientbound as cb;
         match id {
             cb::LOGIN_DISCONNECT => {
                 let reason = LoginDisconnect::decode_for(v, &p)
                     .map(|d| d.reason())
                     .unwrap_or_else(|_| "(unreadable reason)".into());
-                let _ = client.leg.send(&p).await;
+                let _ = client.leg.send_step(Clientbound, &p).await;
                 client.leg.close().await;
-                return Err(Error::Protocol(format!("upstream refused login: {reason}")));
+                return Err(DialError::Quiet(Error::Protocol(format!(
+                    "upstream refused login: {reason}"
+                ))));
             }
+            // 777: RSA encryption request.
             cb::HELLO => {
                 let req = EncryptionRequest::decode_for(v, &p)
-                    .map_err(|e| Error::Protocol(format!("upstream encryption request: {e}")))?;
+                    .map_err(|e| upstream_failed(format!("encryption request: {e}")))?;
                 let secret = crypto::new_shared_secret();
                 let (enc_secret, enc_token) =
                     crypto::client_response(&req.public_key, &secret, &req.verify_token)
-                        .map_err(|e| Error::Protocol(format!("upstream encryption: {e}")))?;
+                        .map_err(|e| upstream_failed(format!("encryption: {e}")))?;
                 if req.should_authenticate {
-                    match identity {
-                        Identity::Account(acct) => {
-                            let hash =
-                                crypto::server_hash(&req.server_id, &secret, &req.public_key);
-                            if let Err(e) = acct.session_join(&hash).await {
-                                let msg = format!("Proxy could not join the session server: {e}");
-                                refuse(&mut client.leg, &msg).await;
-                                return Err(Error::Protocol(msg));
-                            }
-                        }
-                        Identity::Offline => log::warn!(
-                            "upstream asks for authentication but the proxy is configured offline"
-                        ),
-                    }
+                    let hash = crypto::server_hash(&req.server_id, &secret, &req.public_key);
+                    session_join(identity, &hash).await?;
                 }
                 up.send_packet(&Key {
                     shared_secret: enc_secret,
                     verify_token: enc_token,
                 })
-                .await?;
+                .await
+                .map_err(upstream_failed)?;
                 up.inbound.enable_encryption(&secret);
                 up.outbound.enable_encryption(&secret);
+                log::debug!("login: {} leg encrypted from here on", up.peer);
             }
+            // 777: compression starts with the next frame.
             cb::LOGIN_COMPRESSION => {
                 let c = LoginCompression::decode_for(v, &p)
-                    .map_err(|e| Error::Protocol(format!("upstream compression: {e}")))?;
-                let t = crate::frame::threshold_from_wire(c.threshold);
-                up.inbound.set_compression(t);
-                up.outbound.set_compression(t);
+                    .map_err(|e| upstream_failed(format!("compression: {e}")))?;
+                up.compress_with(crate::frame::threshold_from_wire(c.threshold));
+            }
+            // 779: the server's half of the X25519 exchange.
+            cb::KEY => {
+                let req: kex::ClientboundKey =
+                    kex_decode(&p).map_err(|e| upstream_failed(format!("login key: {e}")))?;
+                let exchange = kex::respond(
+                    &req,
+                    intention.protocol_version,
+                    &hello.name,
+                    &kex::KeyPair::generate(),
+                )
+                .map_err(upstream_failed)?;
+                if exchange.should_authenticate {
+                    session_join(identity, exchange.keys.session_digest()).await?;
+                }
+                up.send_kex(Serverbound, ids::login::serverbound::KEY, &exchange.reply)
+                    .await
+                    .map_err(upstream_failed)?;
+                keys = Some(exchange.keys);
+            }
+            // 779: transport options, acknowledged in the old framing and applied after.
+            cb::APPLY_OPTIONS => {
+                let apply: kex::ApplyOptions =
+                    kex_decode(&p).map_err(|e| upstream_failed(format!("apply_options: {e}")))?;
+                let encryption = match (apply.encryption(), &keys) {
+                    (false, _) => None,
+                    (true, Some(keys)) => Some(keys),
+                    (true, None) => {
+                        return Err(upstream_failed(
+                            "the server switched encryption on without a key exchange",
+                        ));
+                    }
+                };
+                let compression = match (apply.compression(), announced) {
+                    (false, _) => None,
+                    (true, Some(t)) => Some(t),
+                    (true, None) => {
+                        return Err(upstream_failed(
+                            "the server switched compression on without a threshold",
+                        ));
+                    }
+                };
+                up.send_kex(
+                    Serverbound,
+                    ids::login::serverbound::OPTIONS_APPLIED,
+                    &kex::OptionsApplied,
+                )
+                .await
+                .map_err(upstream_failed)?;
+                if let Some(keys) = encryption {
+                    up.encrypt_with(keys, Role::Client);
+                }
+                if let Some(t) = compression {
+                    up.compress_with(t);
+                }
+            }
+            // 779: only announces the threshold; `login_finished` switches compression on.
+            cb::SETUP_COMPRESSION => {
+                let c: kex::SetupCompression = kex_decode(&p)
+                    .map_err(|e| upstream_failed(format!("setup_compression: {e}")))?;
+                announced = Some(crate::frame::threshold_from_wire(c.threshold));
             }
             cb::CUSTOM_QUERY | cb::COOKIE_REQUEST => {
                 // Only the client can answer these (login plugins, transfer cookies).
-                client.leg.send(&p).await?;
-                let answer = client.leg.recv("login query answer").await?;
-                up.send(&answer).await?;
+                client
+                    .leg
+                    .send_step(Clientbound, &p)
+                    .await
+                    .map_err(client_failed)?;
+                let answer = client
+                    .leg
+                    .recv_step(Serverbound, "login query answer")
+                    .await
+                    .map_err(client_failed)?;
+                up.send_step(Serverbound, &answer)
+                    .await
+                    .map_err(upstream_failed)?;
             }
             cb::LOGIN_FINISHED => {
-                let finished = LoginFinished::decode_for(v, &p)
-                    .map_err(|e| Error::Protocol(format!("upstream login finished: {e}")))?;
-                client.leg.send(&p).await?;
-                let ack = client.leg.recv("login acknowledged").await?;
-                let ack_id = client.leg.internal_id(Direction::Serverbound, &ack)?;
+                let (finished, to_client, compression) = if v.since(kex::FIRST_PROTOCOL) {
+                    let (finished, options) = decode_login_finished_779(v, &p)
+                        .map_err(|e| upstream_failed(format!("login finished: {e}")))?;
+                    if options & kex::FLAG_ENCRYPTION != 0 && !up.inbound.is_encrypted() {
+                        return Err(upstream_failed(
+                            "the server switches encryption on in login_finished, which \
+                             mcbridge does not support",
+                        ));
+                    }
+                    let compression = match (options & kex::FLAG_COMPRESSION != 0, announced) {
+                        (false, _) => None,
+                        (true, Some(t)) => Some(t),
+                        (true, None) => {
+                            return Err(upstream_failed(
+                                "the server switched compression on without a threshold",
+                            ));
+                        }
+                    };
+                    // The client leg is not compressed, and its encryption (if any) was
+                    // switched on by our own `apply_options`: nothing left for the client to
+                    // apply.
+                    let to_client = Cow::Owned(kex::with_login_finished_options(&p, 0));
+                    (finished, to_client, compression)
+                } else {
+                    let finished = LoginFinished::decode_for(v, &p)
+                        .map_err(|e| upstream_failed(format!("login finished: {e}")))?;
+                    (finished, Cow::Borrowed(&p[..]), None)
+                };
+                client
+                    .leg
+                    .send_step(Clientbound, &to_client)
+                    .await
+                    .map_err(client_failed)?;
+                // From here the client is leaving the login state: a login disconnect would
+                // not be understood any more.
+                let quiet = DialError::Quiet;
+                let ack = client
+                    .leg
+                    .recv_step(Serverbound, "login acknowledged")
+                    .await
+                    .map_err(quiet)?;
+                let ack_id = client.leg.internal_id(Serverbound, &ack).map_err(quiet)?;
                 if ack_id != ids::login::serverbound::LOGIN_ACKNOWLEDGED {
                     let (wire, _) = split_id(&ack).unwrap_or((-1, &[]));
-                    return Err(Error::Protocol(format!(
+                    return Err(DialError::Quiet(Error::Protocol(format!(
                         "client sent login packet {wire:#x} instead of login_acknowledged"
-                    )));
+                    ))));
                 }
-                up.send(&ack).await?;
+                // 779: the acknowledgement is the last uncompressed frame in its direction,
+                // as `login_finished` was in the other.
+                up.send_step(Serverbound, &ack).await.map_err(quiet)?;
+                if let Some(t) = compression {
+                    up.compress_with(t);
+                }
                 up.phase = Phase::Configuration;
                 client.leg.phase = Phase::Configuration;
+                log::debug!("login: complete, both legs in configuration");
                 return Ok(UpstreamReady {
                     leg: up,
                     profile: finished.profile,
                     session_id: finished.session_id,
                 });
             }
-            other => {
+            _ => {
                 let (wire, _) = split_id(&p).unwrap_or((-1, &[]));
-                let name = crate::packets::internal_name(
-                    Space::new(up.phase, Direction::Clientbound),
-                    other,
-                )
-                .unwrap_or("unknown");
-                let msg = format!(
-                    "mcbridge cannot complete the {} login yet: unexpected login packet \
+                let name = up.packet_name(Clientbound, &p);
+                return Err(DialError::Tell(format!(
+                    "mcbridge cannot complete the {} login: unexpected login packet \
                      {wire:#x} ({name}) from the server",
                     v.name()
-                );
-                refuse(&mut client.leg, &msg).await;
-                return Err(Error::Protocol(msg));
+                )));
             }
+        }
+    }
+}
+
+/// Session server `join` for the upstream login, when the server asks for authentication.
+async fn session_join(identity: &Identity, server_id: &str) -> Result<(), DialError> {
+    match identity {
+        Identity::Account(acct) => {
+            log::debug!(
+                "login: joining the session server as {}",
+                acct.profile().name
+            );
+            acct.session_join(server_id).await.map_err(|e| {
+                DialError::Tell(format!("Proxy could not join the session server: {e}"))
+            })
+        }
+        Identity::Offline => {
+            log::warn!("upstream asks for authentication but the proxy is configured offline");
+            Ok(())
         }
     }
 }
@@ -483,9 +894,7 @@ where
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::packets::login::{
-        CustomQuery, CustomQueryAnswer, LoginAcknowledged, LoginCompression,
-    };
+    use crate::packets::login::{CustomQuery, CustomQueryAnswer, LoginCompression};
     use crate::packets::{GameProfile, Property};
     use crate::testbot::Bot;
     use std::sync::Mutex;
@@ -528,13 +937,20 @@ pub(crate) mod tests {
         }
     }
 
-    /// A server's side of login, as vanilla does it.
+    /// A server's side of login, as vanilla does it for the protocol in the client's handshake:
+    /// the RSA handshake before 779, the X25519 exchange and the deferred compression switch
+    /// from 779 on (`opts.encrypt` is the online-mode half, without a session server).
     pub async fn fake_upstream<R, W>(mut leg: Leg<R, W>, opts: FakeOpts) -> Option<FakeLogin<R, W>>
     where
         R: AsyncRead + Unpin,
         W: AsyncWrite + Unpin,
     {
+        use Direction::Clientbound;
         let intention = Intention::decode_exact(&leg.recv("intention").await.unwrap()).unwrap();
+        leg.phase = Phase::Login;
+        leg.version = version::by_protocol(intention.protocol_version).unwrap_or(version::oldest());
+        let v = leg.version;
+        let modern = intention.protocol_version >= kex::FIRST_PROTOCOL;
         let hello = Hello::decode_exact(&leg.recv("hello").await.unwrap()).unwrap();
         if let Some(reason) = opts.refuse {
             leg.send(&LoginDisconnect::plain(reason).encode())
@@ -542,7 +958,40 @@ pub(crate) mod tests {
                 .unwrap();
             return None;
         }
-        if opts.encrypt {
+        if opts.encrypt && modern {
+            let exchange = kex::ServerExchange::new(
+                &kex::KeyPair::generate(),
+                intention.protocol_version,
+                &hello.name,
+                true,
+            )
+            .unwrap();
+            leg.send_kex(
+                Clientbound,
+                ids::login::clientbound::KEY,
+                &exchange.request(),
+            )
+            .await
+            .unwrap();
+            let reply: kex::ServerboundKey = kex_decode(&leg.recv("key").await.unwrap()).unwrap();
+            let keys = exchange.finish(&reply).expect("client signature");
+            leg.send_kex(
+                Clientbound,
+                ids::login::clientbound::APPLY_OPTIONS,
+                &kex::ApplyOptions {
+                    options: kex::FLAG_ENCRYPTION,
+                },
+            )
+            .await
+            .unwrap();
+            // Still plaintext.
+            let applied = leg.recv("options_applied").await.unwrap();
+            assert_eq!(
+                applied,
+                vec![ids::login::serverbound::OPTIONS_APPLIED as u8]
+            );
+            leg.encrypt_with(&keys, Role::Server);
+        } else if opts.encrypt {
             let key = ServerKey::generate().unwrap();
             let token = crypto::new_verify_token();
             leg.send(
@@ -563,27 +1012,33 @@ pub(crate) mod tests {
             leg.inbound.enable_encryption(&secret);
             leg.outbound.enable_encryption(&secret);
         }
+        let threshold = opts.compression.map(crate::frame::threshold_from_wire);
         if let Some(t) = opts.compression {
-            leg.send(&LoginCompression { threshold: t }.encode())
+            if modern {
+                // Only announced; the switch comes after `login_acknowledged`.
+                leg.send_kex(
+                    Clientbound,
+                    ids::login::clientbound::SETUP_COMPRESSION,
+                    &kex::SetupCompression { threshold: t },
+                )
                 .await
                 .unwrap();
-            leg.inbound
-                .set_compression(crate::frame::threshold_from_wire(t));
-            leg.outbound
-                .set_compression(crate::frame::threshold_from_wire(t));
+            } else {
+                leg.send(&LoginCompression { threshold: t }.encode())
+                    .await
+                    .unwrap();
+                leg.compress_with(threshold.unwrap());
+            }
         }
         if opts.custom_query {
-            leg.send(
-                &CustomQuery {
-                    message_id: 7,
-                    channel: "velocity:player_info".into(),
-                    data: vec![1],
-                }
-                .encode(),
-            )
+            leg.send_packet(&CustomQuery {
+                message_id: 7,
+                channel: "velocity:player_info".into(),
+                data: vec![1],
+            })
             .await
             .unwrap();
-            let a = CustomQueryAnswer::decode_exact(&leg.recv("answer").await.unwrap()).unwrap();
+            let a = CustomQueryAnswer::decode_for(v, &leg.recv("answer").await.unwrap()).unwrap();
             assert_eq!(
                 a,
                 CustomQueryAnswer {
@@ -592,13 +1047,29 @@ pub(crate) mod tests {
                 }
             );
         }
-        let finished = LoginFinished {
+        let mut finished = LoginFinished {
             profile: profile(&hello.name),
             session_id: Uuid::from_u128(0x5e55),
         }
-        .encode();
+        .encode_for(v)
+        .unwrap();
+        if modern {
+            finished.push(if threshold.is_some() {
+                kex::FLAG_COMPRESSION
+            } else {
+                0
+            });
+        }
         leg.send(&finished).await.unwrap();
-        LoginAcknowledged::decode_exact(&leg.recv("ack").await.unwrap()).unwrap();
+        // 779: the acknowledgement arrives in the old (uncompressed) framing.
+        let ack = leg.recv("ack").await.unwrap();
+        assert_eq!(
+            leg.internal_id(Direction::Serverbound, &ack).unwrap(),
+            ids::login::serverbound::LOGIN_ACKNOWLEDGED
+        );
+        if let (true, Some(t)) = (modern, threshold) {
+            leg.compress_with(t);
+        }
         leg.phase = Phase::Configuration;
         Some(FakeLogin {
             leg,
@@ -630,8 +1101,7 @@ pub(crate) mod tests {
         ));
         let bot = tokio::spawn(async move {
             let mut bot = Bot::new(bot_leg);
-            // An older client protocol: forwarded as is.
-            bot.login("Steve", "localhost", 25565, 770).await.unwrap();
+            bot.login("Steve", "localhost", 25565, 777).await.unwrap();
             bot
         });
         let mut cleg = client_leg;
@@ -651,7 +1121,7 @@ pub(crate) mod tests {
         assert_eq!(
             fake.intention,
             Intention {
-                protocol_version: 770,
+                protocol_version: 777,
                 address: "mc.example.net".into(),
                 port: 25570,
                 intent: Intent::Login,
@@ -821,6 +1291,258 @@ pub(crate) mod tests {
         assert!(server.await.unwrap().is_none());
         let msg = bot.await.unwrap().err().unwrap().to_string();
         assert!(msg.contains("Server is full"), "{msg}");
+    }
+
+    /// 779, offline client leg (no exchange, like a vanilla offline server) against an
+    /// online-style upstream: X25519 exchange, encryption after `options_applied`, compression
+    /// after `login_acknowledged`, a login plugin query relayed in between.
+    #[tokio::test]
+    async fn lockstep_login_779_offline_client_encrypted_compressed_upstream() {
+        let (bot_leg, client_leg) = pair("proxy", "client");
+        let (up_leg, server_leg) = pair("server", "proxy");
+        let server = tokio::spawn(fake_upstream(
+            server_leg,
+            FakeOpts {
+                encrypt: true,
+                compression: Some(256),
+                custom_query: true,
+                refuse: None,
+            },
+        ));
+        let bot = tokio::spawn(async move {
+            let mut bot = Bot::new(bot_leg);
+            bot.login("Steve", "localhost", 25565, 779).await.unwrap();
+            bot
+        });
+        let mut cleg = client_leg;
+        let intention = read_intention(&mut cleg).await.unwrap();
+        let v = select_version(&mut cleg, &intention).await.unwrap();
+        assert_eq!(v.protocol(), 779);
+        let mut client = accept_client(cleg, intention, &ClientAuth::offline())
+            .await
+            .unwrap();
+        assert!(client.verified.is_none());
+        let ready = dial_upstream(&mut client, up_leg, &target(), &Identity::Offline)
+            .await
+            .unwrap();
+        let fake = server.await.unwrap().unwrap();
+        let mut bot = bot.await.unwrap();
+
+        assert_eq!(fake.intention.protocol_version, 779);
+        assert_eq!(fake.hello.name, "Steve");
+        // The server asked for compression; the client is told not to compress, and that
+        // byte is the only difference.
+        assert_eq!(fake.finished_raw.last(), Some(&kex::FLAG_COMPRESSION));
+        assert_eq!(bot.login_finished_options, Some(0));
+        let relayed = bot.login_finished_raw.clone().unwrap();
+        assert_eq!(relayed.len(), fake.finished_raw.len());
+        assert_eq!(
+            relayed[..relayed.len() - 1],
+            fake.finished_raw[..relayed.len() - 1]
+        );
+        assert_eq!(ready.profile, profile("Steve"));
+        assert_eq!(ready.session_id, Uuid::from_u128(0x5e55));
+        // Client leg: no encryption, no compression. Upstream leg: both.
+        assert!(!client.leg.inbound.is_encrypted());
+        assert_eq!(client.leg.outbound.threshold(), None);
+        assert!(!bot.leg.inbound.is_encrypted());
+        assert_eq!(bot.leg.inbound.threshold(), None);
+        assert!(ready.leg.inbound.is_encrypted());
+        assert_eq!(ready.leg.inbound.threshold(), Some(256));
+        assert_eq!(ready.leg.outbound.threshold(), Some(256));
+        assert_eq!(client.leg.phase, Phase::Configuration);
+        assert_eq!(ready.leg.phase, Phase::Configuration);
+
+        // The upstream leg's framing state matches the server's in both directions, below
+        // and above the threshold; the bot's first configuration packet came through.
+        let mut server_leg = fake.leg;
+        let mut up = ready.leg;
+        let big = vec![0x07u8; 1000];
+        server_leg.send(&big).await.unwrap();
+        assert_eq!(up.recv("big").await.unwrap(), big);
+        server_leg.send(&[0x04, 0x01]).await.unwrap();
+        assert_eq!(up.recv("small").await.unwrap(), vec![0x04, 0x01]);
+        up.send(&big).await.unwrap();
+        assert_eq!(server_leg.recv("big").await.unwrap(), big);
+        up.send(&[0x02]).await.unwrap();
+        assert_eq!(server_leg.recv("small").await.unwrap(), vec![0x02]);
+        let mut cleg = client.leg;
+        cleg.send(&[0x03]).await.unwrap();
+        assert_eq!(bot.next().await.unwrap().1, vec![0x03]);
+    }
+
+    /// 779, online client leg: the proxy plays the server's side of the exchange, asks the
+    /// session server with the session digest, and encrypts the client leg after
+    /// `options_applied`. Upstream is an offline server that compresses.
+    #[tokio::test]
+    async fn lockstep_login_779_online_client_leg_verifies_and_encrypts() {
+        let (auth, calls) = online(&["00000000-0000-0000-0000-0000000ABCDE"], Ok(steve()));
+        let (bot_leg, client_leg) = pair("proxy", "client");
+        let (up_leg, server_leg) = pair("server", "proxy");
+        let server = tokio::spawn(fake_upstream(
+            server_leg,
+            FakeOpts {
+                compression: Some(64),
+                ..FakeOpts::default()
+            },
+        ));
+        let bot = tokio::spawn(async move {
+            let mut bot = Bot::new(bot_leg);
+            bot.login("Steve", "localhost", 25565, 779).await.unwrap();
+            bot
+        });
+        let mut cleg = client_leg;
+        let intention = read_intention(&mut cleg).await.unwrap();
+        select_version(&mut cleg, &intention).await.unwrap();
+        let mut client = accept_client(cleg, intention, &auth).await.unwrap();
+        assert_eq!(client.verified, Some(steve()));
+        assert!(client.leg.inbound.is_encrypted());
+        let ready = dial_upstream(&mut client, up_leg, &target(), &Identity::Offline)
+            .await
+            .unwrap();
+        let fake = server.await.unwrap().unwrap();
+        let mut bot = bot.await.unwrap();
+        assert!(bot.leg.inbound.is_encrypted());
+        assert_eq!(bot.leg.inbound.threshold(), None, "client leg uncompressed");
+        assert_eq!(bot.login_finished_options, Some(0));
+        assert!(!ready.leg.inbound.is_encrypted(), "offline upstream");
+        assert_eq!(ready.leg.inbound.threshold(), Some(64));
+        // hasJoined was asked once, with the name from hello and the 40-character digest.
+        let calls = calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "Steve");
+        assert_eq!(calls[0].1.len(), 40, "{}", calls[0].1);
+        assert!(
+            calls[0]
+                .1
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'A'..=b'V').contains(&b))
+        );
+        // Encrypted traffic flows both ways on the client leg after login; the bot's
+        // `client_information` is its first configuration packet.
+        let mut cleg = client.leg;
+        cleg.send(&[0x03]).await.unwrap();
+        let (_, p) = bot.next().await.unwrap();
+        assert_eq!(p, vec![0x03]);
+        let info = cleg.recv("client information").await.unwrap();
+        assert_eq!(
+            cleg.internal_id(Direction::Serverbound, &info).unwrap(),
+            ids::configuration::serverbound::CLIENT_INFORMATION
+        );
+        let mut server_leg = fake.leg;
+        let mut up = ready.leg;
+        let big = vec![0x07u8; 1000];
+        up.send(&big).await.unwrap();
+        assert_eq!(server_leg.recv("big").await.unwrap(), big);
+    }
+
+    async fn refused_779(auth: ClientAuth) -> String {
+        let (bot_leg, client_leg) = pair("proxy", "client");
+        let bot = tokio::spawn(async move {
+            let mut bot = Bot::new(bot_leg);
+            bot.login("Steve", "localhost", 25565, 779).await
+        });
+        let mut cleg = client_leg;
+        let intention = read_intention(&mut cleg).await.unwrap();
+        select_version(&mut cleg, &intention).await.unwrap();
+        assert!(accept_client(cleg, intention, &auth).await.is_err());
+        bot.await.unwrap().err().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn refusals_779_reach_the_client_before_and_after_encryption() {
+        // Session server says no: refused in plaintext, before `apply_options`.
+        let (auth, _) = online(&[], Err("Steve has not joined".into()));
+        let msg = refused_779(auth).await;
+        assert!(msg.contains("Failed to verify username"), "{msg}");
+        // Verified but not on the allow list: refused through the encrypted leg.
+        let (auth, _) = online(&["ffffffffffffffffffffffffffffffff"], Ok(steve()));
+        let msg = refused_779(auth).await;
+        assert!(msg.contains("Steve is not allowed"), "{msg}");
+    }
+
+    /// A client whose signature does not match the exchange (here: it derived the keys for
+    /// another name) is refused with a readable reason.
+    #[tokio::test]
+    async fn bad_779_signature_is_refused() {
+        let (auth, calls) = online(&[], Ok(steve()));
+        let (mut peer, mut cleg) = pair("proxy", "client");
+        let v = version::by_protocol(779).unwrap();
+        peer.version = v;
+        let client = tokio::spawn(async move {
+            peer.send_packet(&Intention {
+                protocol_version: 779,
+                address: "localhost".into(),
+                port: 25565,
+                intent: Intent::Login,
+            })
+            .await
+            .unwrap();
+            peer.phase = Phase::Login;
+            peer.send_packet(&Hello {
+                name: "Steve".into(),
+                uuid: Uuid::from_u128(1),
+            })
+            .await
+            .unwrap();
+            let req: kex::ClientboundKey = kex_decode(&peer.recv("key").await.unwrap()).unwrap();
+            assert!(req.should_authenticate);
+            assert_eq!(req.server_id, kex::SERVER_NAME);
+            let exchange = kex::respond(&req, 779, "Alex", &kex::KeyPair::generate()).unwrap();
+            peer.send_kex(
+                Direction::Serverbound,
+                ids::login::serverbound::KEY,
+                &exchange.reply,
+            )
+            .await
+            .unwrap();
+            let p = peer.recv("disconnect").await.unwrap();
+            LoginDisconnect::decode_for(v, &p).unwrap().reason()
+        });
+        let intention = read_intention(&mut cleg).await.unwrap();
+        select_version(&mut cleg, &intention).await.unwrap();
+        let err = accept_client(cleg, intention, &auth).await.err().unwrap();
+        assert!(err.to_string().contains("signature mismatch"), "{err}");
+        let reason = client.await.unwrap();
+        assert!(reason.contains("signature mismatch"), "{reason}");
+        assert!(calls.lock().unwrap().is_empty(), "no session check");
+    }
+
+    /// The upstream leg failing mid-login (here: the server drops the connection after the
+    /// client's key, as vanilla does on a signature mismatch or a failed session check without
+    /// a message) reaches the game client as a login disconnect naming the step.
+    #[tokio::test]
+    async fn upstream_login_failures_reach_the_client() {
+        for protocol in [777, 779] {
+            let (bot_leg, client_leg) = pair("proxy", "client");
+            let (up_leg, mut server_leg) = pair("server mc.example.net:25570", "proxy");
+            let server = tokio::spawn(async move {
+                server_leg.recv("intention").await.unwrap();
+                server_leg.recv("hello").await.unwrap();
+                // Dropped here: the connection closes without a word.
+            });
+            let bot = tokio::spawn(async move {
+                let mut bot = Bot::new(bot_leg);
+                bot.login("Steve", "localhost", 25565, protocol).await
+            });
+            let mut cleg = client_leg;
+            let intention = read_intention(&mut cleg).await.unwrap();
+            select_version(&mut cleg, &intention).await.unwrap();
+            let mut client = accept_client(cleg, intention, &ClientAuth::offline())
+                .await
+                .unwrap();
+            let err = dial_upstream(&mut client, up_leg, &target(), &Identity::Offline)
+                .await
+                .err()
+                .unwrap();
+            server.await.unwrap();
+            let msg = bot.await.unwrap().err().unwrap().to_string();
+            for m in [&msg, &err.to_string()] {
+                assert!(m.contains("login to the server failed"), "{m}");
+                assert!(m.contains("closed the connection"), "{m}");
+                assert!(m.contains("mc.example.net"), "{m}");
+            }
+        }
     }
 
     #[test]

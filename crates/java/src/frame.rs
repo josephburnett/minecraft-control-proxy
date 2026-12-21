@@ -1,7 +1,8 @@
 //! Packet framing: VarInt length prefix, optional zlib compression, AES-128-CFB8 encryption.
 //!
 //! Layers, outermost first: encryption applies to the raw TCP byte stream (one cipher state per
-//! direction, key = IV = shared secret); framing splits the decrypted stream into
+//! direction; before protocol 779 key = IV = shared secret for both directions, from 779 on each
+//! direction has its own key and IV, see [`crate::kex`]); framing splits the decrypted stream into
 //! `VarInt length | body`; with compression enabled the body is `VarInt data length | payload`
 //! where data length 0 means the payload is stored uncompressed (below the threshold).
 //!
@@ -40,11 +41,25 @@ impl std::fmt::Debug for StreamCipher {
 
 impl StreamCipher {
     fn new(secret: &[u8; 16], decrypt: bool) -> StreamCipher {
+        StreamCipher::with_iv(secret, secret, decrypt)
+    }
+
+    fn with_iv(key: &[u8; 16], iv: &[u8; 16], decrypt: bool) -> StreamCipher {
         StreamCipher {
-            cipher: Aes128::new(&(*secret).into()),
-            register: *secret,
+            cipher: Aes128::new(&(*key).into()),
+            register: *iv,
             decrypt,
         }
+    }
+
+    /// Cipher for bytes we send, with a key and a separate IV (protocol 779 and later).
+    pub fn encryptor_with_iv(key: &[u8; 16], iv: &[u8; 16]) -> StreamCipher {
+        StreamCipher::with_iv(key, iv, false)
+    }
+
+    /// Cipher for bytes we receive, with a key and a separate IV (protocol 779 and later).
+    pub fn decryptor_with_iv(key: &[u8; 16], iv: &[u8; 16]) -> StreamCipher {
+        StreamCipher::with_iv(key, iv, true)
     }
 
     /// Cipher for bytes we send.
@@ -223,7 +238,15 @@ impl Inbound {
     /// after the packet that switched encryption on, so they are decrypted now; call this right
     /// after handling that packet and before asking for the next one.
     pub fn enable_encryption(&mut self, secret: &[u8; 16]) {
-        let mut cipher = StreamCipher::decryptor(secret);
+        self.set_cipher(StreamCipher::decryptor(secret));
+    }
+
+    /// [`enable_encryption`](Self::enable_encryption) with a separate key and IV (779+).
+    pub fn enable_encryption_with_iv(&mut self, key: &[u8; 16], iv: &[u8; 16]) {
+        self.set_cipher(StreamCipher::decryptor_with_iv(key, iv));
+    }
+
+    fn set_cipher(&mut self, mut cipher: StreamCipher) {
         cipher.apply(&mut self.buf[self.pos..]);
         self.cipher = Some(cipher);
     }
@@ -311,6 +334,11 @@ impl Outbound {
         self.cipher = Some(StreamCipher::encryptor(secret));
     }
 
+    /// [`enable_encryption`](Self::enable_encryption) with a separate key and IV (779+).
+    pub fn enable_encryption_with_iv(&mut self, key: &[u8; 16], iv: &[u8; 16]) {
+        self.cipher = Some(StreamCipher::encryptor_with_iv(key, iv));
+    }
+
     /// Frame (and compress/encrypt) one packet, appending the wire bytes to `out`.
     pub fn encode_into(&mut self, packet: &[u8], out: &mut Vec<u8>) {
         let start = out.len();
@@ -360,20 +388,11 @@ mod tests {
         let iv: [u8; 16] = hex("000102030405060708090a0b0c0d0e0f").try_into().unwrap();
         let pt = hex("6bc1bee22e409f96e93d7e117393172aae2d");
         let ct = hex("3b79424c9c0dd436bace9e0ed4586a4f32b9");
-        // Minecraft uses key = IV; build a cipher with a distinct IV for the vector.
-        let mut enc = StreamCipher {
-            cipher: Aes128::new(&key.into()),
-            register: iv,
-            decrypt: false,
-        };
+        let mut enc = StreamCipher::encryptor_with_iv(&key, &iv);
         let mut data = pt.clone();
         enc.apply(&mut data);
         assert_eq!(data, ct);
-        let mut dec = StreamCipher {
-            cipher: Aes128::new(&key.into()),
-            register: iv,
-            decrypt: true,
-        };
+        let mut dec = StreamCipher::decryptor_with_iv(&key, &iv);
         dec.apply(&mut data);
         assert_eq!(data, pt);
     }

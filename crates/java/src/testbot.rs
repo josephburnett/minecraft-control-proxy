@@ -4,13 +4,14 @@
 //! in with.
 
 use crate::crypto;
+use crate::kex;
 use crate::packets::config::{SelectKnownPacksClientbound, SelectKnownPacksServerbound};
 use crate::packets::handshake::{Intent, Intention};
 use crate::packets::login::{EncryptionRequest, Hello, Key, LoginCompression, LoginDisconnect};
 use crate::packets::login::{LoginAcknowledged, LoginFinished};
 use crate::packets::play::{AcceptTeleportation, MovePlayerPosRot, PlayerPosition};
 use crate::packets::{ClientInfo, Direction, Packet, Space, ids, split_id};
-use crate::session::{Leg, Phase};
+use crate::session::{Leg, Phase, kex_decode};
 use crate::version::{self, Version};
 use mccore::{Error, Vec3};
 use std::time::Duration;
@@ -27,6 +28,8 @@ pub struct Bot<R, W> {
     pub loaded_sent: bool,
     /// The raw `LoginFinished` packet as received.
     pub login_finished_raw: Option<Vec<u8>>,
+    /// The options byte of a 779 `login_finished`.
+    pub login_finished_options: Option<u8>,
 }
 
 /// A serverbound packet with `v`'s wire id for internal id `id`.
@@ -54,6 +57,7 @@ where
             chunks: 0,
             loaded_sent: false,
             login_finished_raw: None,
+            login_finished_options: None,
         }
     }
 
@@ -83,9 +87,11 @@ where
                 uuid: Uuid::from_u128(0x1234),
             })
             .await?;
-        // 779 (offline servers): `setup_compression` only announces the threshold; framing
-        // switches after `login_acknowledged` (docs/JAVA-LOGIN-779.md).
+        // 779 (docs/JAVA-LOGIN-779.md): `setup_compression` only announces the threshold;
+        // framing switches after `login_acknowledged` when `login_finished` says so. The keys
+        // of the exchange wait for `apply_options`.
         let mut announced: Option<Option<usize>> = None;
+        let mut keys: Option<kex::SessionKeys> = None;
         loop {
             let p = self.leg.recv("login").await?;
             let id = self.leg.internal_id(Direction::Clientbound, &p)?;
@@ -116,10 +122,43 @@ where
                     self.leg.inbound.set_compression(t);
                     self.leg.outbound.set_compression(t);
                 }
+                cb::KEY => {
+                    // No session server join: the proxy's check is stubbed in tests, and
+                    // offline servers never send this.
+                    let req: kex::ClientboundKey = kex_decode(&p).unwrap();
+                    let exchange =
+                        kex::respond(&req, protocol, name, &kex::KeyPair::generate()).unwrap();
+                    self.leg
+                        .send_kex(
+                            Direction::Serverbound,
+                            ids::login::serverbound::KEY,
+                            &exchange.reply,
+                        )
+                        .await?;
+                    keys = Some(exchange.keys);
+                }
+                cb::APPLY_OPTIONS => {
+                    let apply: kex::ApplyOptions = kex_decode(&p).unwrap();
+                    self.leg
+                        .send_kex(
+                            Direction::Serverbound,
+                            ids::login::serverbound::OPTIONS_APPLIED,
+                            &kex::OptionsApplied,
+                        )
+                        .await?;
+                    if apply.encryption() {
+                        let keys = keys.as_ref().expect("apply_options after the key exchange");
+                        self.leg.encrypt_with(keys, kex::Role::Client);
+                    }
+                    if apply.compression() {
+                        self.leg
+                            .compress_with(announced.expect("threshold announced"));
+                    }
+                }
                 cb::SETUP_COMPRESSION => {
-                    let mut r = crate::codec::Reader::new(split_id(&p).unwrap().1);
-                    let t = r.varint().map_err(|e| Error::Protocol(e.to_string()))?;
-                    announced = Some(crate::frame::threshold_from_wire(t));
+                    let c: kex::SetupCompression =
+                        kex_decode(&p).map_err(|e| Error::Protocol(e.to_string()))?;
+                    announced = Some(crate::frame::threshold_from_wire(c.threshold));
                 }
                 cb::CUSTOM_QUERY => {
                     // Vanilla answers every login plugin request with "not understood".
@@ -135,9 +174,14 @@ where
                     let f = LoginFinished::decode_for(v, &p).unwrap();
                     self.login_finished_raw = Some(p.clone());
                     self.leg.send_packet(&LoginAcknowledged).await?;
-                    if let Some(t) = announced {
-                        self.leg.inbound.set_compression(t);
-                        self.leg.outbound.set_compression(t);
+                    if v.since(kex::FIRST_PROTOCOL) {
+                        let (_, options) =
+                            crate::session::decode_login_finished_779(v, &p).unwrap();
+                        self.login_finished_options = Some(options);
+                        if options & kex::FLAG_COMPRESSION != 0 {
+                            self.leg
+                                .compress_with(announced.expect("threshold announced"));
+                        }
                     }
                     self.leg.phase = Phase::Configuration;
                     // What the vanilla client sends first in configuration.

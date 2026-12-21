@@ -760,4 +760,88 @@ mod tests {
         );
         let _ = bot_task.await;
     }
+
+    /// A 779 session through the listener: online-mode client leg (X25519 exchange, stubbed
+    /// session server), upstream with the exchange, encryption and deferred compression. After
+    /// login, configuration packets cross both legs in both directions unaltered.
+    #[tokio::test]
+    async fn session_779_through_the_listener() {
+        use crate::packets::{Direction, Space, State};
+        let v = crate::version::by_protocol(779).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let fake = fake_upstream(
+                Leg::tcp(s, "proxy"),
+                FakeOpts {
+                    encrypt: true,
+                    compression: Some(128),
+                    ..FakeOpts::default()
+                },
+            )
+            .await
+            .unwrap();
+            let mut leg = fake.leg;
+            assert_eq!(fake.intention.protocol_version, 779);
+            assert!(leg.inbound.is_encrypted());
+            assert_eq!(leg.inbound.threshold(), Some(128));
+            // The client's first configuration packet, relayed raw.
+            let info = leg.recv("client information").await.unwrap();
+            assert_eq!(
+                leg.internal_id(Direction::Serverbound, &info).unwrap(),
+                ids::configuration::serverbound::CLIENT_INFORMATION
+            );
+            // A keep-alive below the threshold and a payload above it, then the echo.
+            let space = Space::new(State::Configuration, Direction::Clientbound);
+            let mut keep_alive = vec![
+                v.wire_id(space, ids::configuration::clientbound::KEEP_ALIVE)
+                    .unwrap() as u8,
+            ];
+            keep_alive.extend_from_slice(&0x0123_4567_89ab_cdefi64.to_be_bytes());
+            let mut big = vec![
+                v.wire_id(space, ids::configuration::clientbound::CUSTOM_PAYLOAD)
+                    .unwrap() as u8,
+            ];
+            big.extend_from_slice(b"\x0bmcbridge:xx");
+            big.extend(std::iter::repeat_n(0x5a, 4000));
+            leg.send(&big).await.unwrap();
+            leg.send(&keep_alive).await.unwrap();
+            let echo = leg.recv("keep-alive echo").await.unwrap();
+            assert_eq!(
+                leg.internal_id(Direction::Serverbound, &echo).unwrap(),
+                ids::configuration::serverbound::KEEP_ALIVE
+            );
+            assert_eq!(echo[1..], keep_alive[1..]);
+            (fake.finished_raw, big)
+        });
+
+        let has_joined: HasJoinedFn = Arc::new(|name, digest| {
+            Box::pin(async move {
+                assert_eq!(digest.len(), 40);
+                Ok(auth::java::Profile {
+                    id: "000000000000000000000000000abcde".into(),
+                    name,
+                })
+            })
+        });
+        let proxy = Proxy::start_with(config(addr, true), None, has_joined)
+            .await
+            .unwrap();
+        let stream = TcpStream::connect(proxy.local_addr()).await.unwrap();
+        let mut bot = Bot::new(Leg::tcp(stream, "proxy"));
+        bot.login("Steve", "localhost", 25565, 779).await.unwrap();
+        assert!(bot.leg.inbound.is_encrypted(), "online mode encrypts");
+        assert_eq!(bot.leg.inbound.threshold(), None, "client leg uncompressed");
+        assert_eq!(bot.login_finished_options, Some(0));
+        let (_, first) = bot.next().await.unwrap();
+        let (_, second) = bot.next().await.unwrap();
+        let (finished, big) = server.await.unwrap();
+        assert_eq!(first, big, "relayed byte for byte");
+        assert_eq!(second.len(), 9);
+        let relayed = bot.login_finished_raw.unwrap();
+        assert_eq!(relayed[..relayed.len() - 1], finished[..finished.len() - 1]);
+        wait_status(&proxy, Status::Disconnected).await;
+        assert_eq!(proxy.observer().decode_errors(), 0);
+    }
 }
