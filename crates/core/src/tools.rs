@@ -7,7 +7,7 @@
 use crate::build::{self, Shape};
 use crate::structures::{self, Store};
 use crate::transform::{Mirror, Transform};
-use crate::{Backend, BlockPos, BlockState, Dimension, Edition, Error, Event, Status, Vec3};
+use crate::{Backend, BlockPos, BlockState, Dimension, Error, Event, Status, Vec3};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -144,8 +144,6 @@ struct BuildArgs {
     timeout_ms: u64,
     #[serde(default)]
     stop_on_error: bool,
-    #[serde(default)]
-    edition: Option<Edition>,
     #[serde(default = "default_true")]
     quiet: bool,
 }
@@ -189,27 +187,6 @@ struct StructurePasteArgs {
     stop_on_error: bool,
     #[serde(default = "default_true")]
     quiet: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlaceItem {
-    pos: BlockPos,
-    block: String,
-}
-
-fn default_place_delay() -> u64 {
-    50
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlaceBlocksArgs {
-    #[serde(default)]
-    target: Option<String>,
-    blocks: Vec<PlaceItem>,
-    #[serde(default = "default_place_delay")]
-    delay_ms: u64,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -372,7 +349,7 @@ fn props(v: Value) -> Map<String, Value> {
     }
 }
 
-const BLOCK_DESC: &str = "Block state, e.g. \"stone\", \"minecraft:oak_planks\" or \"oak_stairs[facing=north,half=top]\". Use the state property names of the target edition; the tool renders the syntax.";
+const BLOCK_DESC: &str = "Block state, e.g. \"stone\", \"minecraft:oak_planks\" or \"oak_stairs[facing=north,half=top]\".";
 
 fn shape_schema() -> Value {
     json!({
@@ -424,14 +401,14 @@ fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "run_commands",
-            "Run commands as the player, in order, one at a time. Returns each command's success (null when the edition cannot tell), output lines and timing, and a summary. A leading slash is optional.",
+            "Run commands as the player, in order, one at a time. Returns each command's success (null when no feedback arrived to tell), output lines and timing, and a summary. A leading slash is optional.",
             object(
                 props(json!({
                     "commands": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "Commands such as \"time set day\" or \"/give @s diamond 3\"."},
                     "stop_on_error": {"type": "boolean", "description": "Stop at the first failed command. Default true."},
                     "delay_ms": {"type": "integer", "minimum": 0, "description": "Pause between commands. Default 0."},
                     "timeout_ms": {"type": "integer", "minimum": 1, "description": "How long to collect each command's output. Default 3000."},
-                    "quiet": {"type": "boolean", "description": "Withhold the commands' feedback from the player's chat (Java; the output is still returned). Default false."}
+                    "quiet": {"type": "boolean", "description": "Withhold the commands' feedback from the player's chat (the output is still returned). Default false."}
                 })),
                 &["commands"],
             ),
@@ -447,15 +424,14 @@ fn specs() -> Vec<ToolSpec> {
                     "delay_ms": {"type": "integer", "minimum": 0, "description": "Pause between commands (rate limit). Default 0."},
                     "timeout_ms": {"type": "integer", "minimum": 1, "description": "Per-command output timeout. Default 3000."},
                     "stop_on_error": {"type": "boolean", "description": "Stop at the first failed command. Default false."},
-                    "edition": {"type": "string", "enum": ["bedrock", "java"], "description": "Command syntax to compile for. Defaults to the target proxy's edition; needed only for a dry run without a proxy."},
-                    "quiet": {"type": "boolean", "description": "Keep the \"Successfully filled\" feedback out of the player's chat (Java; it is still collected). Default true."}
+                    "quiet": {"type": "boolean", "description": "Keep the \"Successfully filled\" feedback out of the player's chat (it is still collected). Default true."}
                 })),
                 &["shapes"],
             ),
         ),
         spec(
             "structure_save",
-            "Save the blocks between two corners (inclusive) of the observed world as a structure file (Sponge .schem v3, readable by WorldEdit and other tools) under a name. Every block must be in a loaded chunk; at most 1048576 blocks. Block entity data (chest contents, sign text) and entities are not saved. Java only. Returns the size, non-air block count, palette size and file path. Save a site before building on it to be able to undo with structure_paste (skip_air false).",
+            "Save the blocks between two corners (inclusive) of the observed world as a structure file (Sponge .schem v3, readable by WorldEdit and other tools) under a name. Every block must be in a loaded chunk; at most 1048576 blocks. Block entity data (chest contents, sign text) and entities are not saved. Returns the size, non-air block count, palette size and file path. Save a site before building on it to be able to undo with structure_paste (skip_air false).",
             object(
                 props(json!({
                     "name": {"type": "string", "minLength": 1, "description": "Structure name: the file name without .schem. No slashes, not starting with a dot."},
@@ -474,7 +450,7 @@ fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "structure_paste",
-            "Paste a structure with the fewest /fill and /setblock commands, optionally rotated and mirrored (block states such as facing, axis, sign rotation, fence connections, stair shapes, door hinges and rail shapes follow). `position` is where the minimum corner (lowest x, y and z) of the structure lands after rotating and mirroring: the paste fills position to position + size - 1, with x and z of the size swapped for 90 and 270. Blocks are placed in an order that gives torches, doors, carpets, sand and water their support first. Block entity data and entities in the file are not placed (counted in the result). Java only. Use dry_run to see the commands and the occupied box first.",
+            "Paste a structure with the fewest /fill and /setblock commands, optionally rotated and mirrored (block states such as facing, axis, sign rotation, fence connections, stair shapes, door hinges and rail shapes follow). `position` is where the minimum corner (lowest x, y and z) of the structure lands after rotating and mirroring: the paste fills position to position + size - 1, with x and z of the size swapped for 90 and 270. Blocks are placed in an order that gives torches, doors, carpets, sand and water their support first. Block entity data and entities in the file are not placed (counted in the result). Use dry_run to see the commands and the occupied box first.",
             object(
                 props(json!({
                     "name": {"type": "string", "minLength": 1, "description": "Structure name, as structure_list shows it."},
@@ -487,31 +463,9 @@ fn specs() -> Vec<ToolSpec> {
                     "delay_ms": {"type": "integer", "minimum": 0, "description": "Pause between commands. Default 0."},
                     "timeout_ms": {"type": "integer", "minimum": 1, "description": "Per-command output timeout. Default 3000."},
                     "stop_on_error": {"type": "boolean", "description": "Stop at the first failed command. Default false."},
-                    "quiet": {"type": "boolean", "description": "Keep the commands' feedback out of the player's chat (Java; it is still collected). Default true."}
+                    "quiet": {"type": "boolean", "description": "Keep the commands' feedback out of the player's chat (it is still collected). Default true."}
                 })),
                 &["name", "position"],
-            ),
-        ),
-        spec(
-            "place_blocks",
-            "Place blocks one by one with the real client's placement packets (Bedrock), for detail work where commands are not allowed. The player must hold the block and be within reach of an adjacent block. Stops at the first failure and reports its index.",
-            object(
-                props(json!({
-                    "blocks": {
-                        "type": "array",
-                        "minItems": 1,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "pos": pos_schema("Where to place the block."),
-                                "block": {"type": "string", "description": BLOCK_DESC}
-                            },
-                            "required": ["pos", "block"]
-                        }
-                    },
-                    "delay_ms": {"type": "integer", "minimum": 0, "description": "Pause between placements. Default 50."}
-                })),
-                &["blocks"],
             ),
         ),
         spec(
@@ -552,7 +506,7 @@ fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "players",
-            "Players online on the server, with names and ids (XUID on Bedrock, UUID on Java).",
+            "Players online on the server, with names and UUIDs.",
             object(Map::new(), &[]),
         ),
         spec(
@@ -572,7 +526,7 @@ fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "chat",
-            "Send a chat message as the player (Java: shown with /tellraw).",
+            "Send a chat message as the player (shown to everyone with /tellraw).",
             object(
                 props(json!({
                     "message": {"type": "string", "minLength": 1, "description": "Message text."}
@@ -754,7 +708,7 @@ async fn execute(backend: &dyn Backend, commands: &[String], run: &Run) -> Map<S
         "elapsed_ms".into(),
         json!(started.elapsed().as_millis() as u64),
     );
-    if run.quiet && backend.quiet_supported() {
+    if run.quiet {
         out.insert("feedback_withheld".into(), json!(withheld));
     }
     out
@@ -818,7 +772,6 @@ impl Tools {
             "structure_save" => self.structure_save(parse(args)?),
             "structure_list" => self.structure_list(parse(args)?),
             "structure_paste" => self.structure_paste(parse(args)?).await,
-            "place_blocks" => self.place_blocks(parse(args)?).await,
             "blocks" => self.blocks(parse(args)?),
             "teleport" => self.teleport(parse(args)?).await,
             "players" => self.players(parse(args)?),
@@ -960,7 +913,7 @@ impl Tools {
         }
         Ok(json!({
             "proxy": backend.name(),
-            "quiet": a.quiet && backend.quiet_supported(),
+            "quiet": a.quiet,
             "results": results,
             "summary": {
                 "total": a.commands.len(),
@@ -977,27 +930,15 @@ impl Tools {
         if a.shapes.is_empty() {
             return Err(Error::Invalid("shapes must not be empty".into()));
         }
-        let backend = match (self.resolve(a.target.as_deref()), a.dry_run, a.edition) {
-            (Ok(b), _, _) => Some(b),
-            (Err(_), true, Some(_)) => None,
-            (Err(e), _, _) => return Err(e),
-        };
-        let edition = a
-            .edition
-            .or(backend.map(|b| b.edition()))
-            .unwrap_or(Edition::Java);
-        let plan = build::compile(edition, &a.shapes)?;
+        let plan = build::compile(&a.shapes)?;
         if a.dry_run {
             return Ok(json!({
-                "edition": edition,
                 "command_count": plan.commands.len(),
                 "blocks": plan.blocks,
                 "commands": plan.commands,
             }));
         }
-        let Some(backend) = backend else {
-            return Err(Error::Invalid("no proxy to build with".into()));
-        };
+        let backend = self.resolve(a.target.as_deref())?;
         let run = Run {
             delay_ms: a.delay_ms,
             timeout_ms: a.timeout_ms,
@@ -1005,7 +946,6 @@ impl Tools {
             quiet: a.quiet,
         };
         let mut out = execute(backend.as_ref(), &plan.commands, &run).await;
-        out.insert("edition".into(), json!(edition));
         out.insert("blocks".into(), json!(plan.blocks));
         if a.verify {
             tokio::time::sleep(VERIFY_SETTLE).await;
@@ -1014,20 +954,9 @@ impl Tools {
         Ok(Value::Object(out))
     }
 
-    fn java_only(backend: &dyn Backend, tool: &str) -> Result<(), Error> {
-        if backend.edition() == Edition::Bedrock {
-            return Err(Error::Unsupported(format!(
-                "{tool} is not supported on Bedrock yet: structure files use Java block names \
-                 and states, which differ from Bedrock's"
-            )));
-        }
-        Ok(())
-    }
-
     fn structure_save(&self, a: StructureSaveArgs) -> Result<Value, Error> {
         let name = structures::sanitize(&a.name)?;
         let backend = self.resolve(a.target.as_deref())?;
-        Tools::java_only(backend.as_ref(), "structure_save")?;
         let dim = a
             .dimension
             .as_deref()
@@ -1082,13 +1011,10 @@ impl Tools {
             (Err(_), true) => None,
             (Err(e), false) => return Err(e),
         };
-        if let Some(b) = backend {
-            Tools::java_only(b.as_ref(), "structure_paste")?;
-        }
         let transform = Transform::new(a.rotate, a.mirror).map_err(Error::Invalid)?;
         let s = self.store.load(&a.name)?;
         let plan = structures::plan(&s, transform, a.position, a.skip_air)?;
-        let compiled = build::compile(Edition::Java, &plan.shapes)?;
+        let compiled = build::compile(&plan.shapes)?;
         let mut out = Map::new();
         out.insert("structure".into(), json!(structures::sanitize(&a.name)?));
         out.insert("size".into(), json!(transform.size(s.size)));
@@ -1174,42 +1100,6 @@ impl Tools {
             "unknown": unknown,
             "mismatches": mismatches,
         }))
-    }
-
-    async fn place_blocks(&self, a: PlaceBlocksArgs) -> Result<Value, Error> {
-        if a.blocks.is_empty() {
-            return Err(Error::Invalid("blocks must not be empty".into()));
-        }
-        let backend = self.resolve(a.target.as_deref())?;
-        let parsed: Vec<(BlockPos, BlockState)> = a
-            .blocks
-            .iter()
-            .enumerate()
-            .map(|(i, b)| {
-                BlockState::parse(&b.block)
-                    .map(|s| (b.pos, s))
-                    .ok_or_else(|| {
-                        Error::Invalid(format!("blocks[{i}]: invalid block {:?}", b.block))
-                    })
-            })
-            .collect::<Result<_, _>>()?;
-        for (i, (pos, block)) in parsed.iter().enumerate() {
-            if i > 0 && a.delay_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(a.delay_ms)).await;
-            }
-            if let Err(e) = backend.place_block(*pos, block).await {
-                return Ok(json!({
-                    "proxy": backend.name(),
-                    "ok": false,
-                    "placed": i,
-                    "total": parsed.len(),
-                    "error": {"index": i, "pos": pos, "block": block.to_string(), "message": e.to_string()},
-                }));
-            }
-        }
-        Ok(
-            json!({"proxy": backend.name(), "ok": true, "placed": parsed.len(), "total": parsed.len()}),
-        )
     }
 
     fn blocks(&self, a: BlocksArgs) -> Result<Value, Error> {
@@ -1323,7 +1213,7 @@ impl Tools {
         let backend = self.resolve(a.target.as_deref())?;
         let snap = backend.snapshot();
         let mut cmd = format!("tp @s {} {} {}", num(a.x), num(a.y), num(a.z));
-        // Java: `tp @s x y z yaw pitch`; Bedrock: `tp @s x y z yRot xRot`. Same positions.
+        // `tp @s x y z yaw pitch`.
         if a.yaw.is_some() || a.pitch.is_some() {
             let yaw = a.yaw.unwrap_or(snap.yaw);
             let pitch = a.pitch.unwrap_or(snap.pitch);
@@ -1458,8 +1348,8 @@ mod tests {
         )
     }
 
-    fn one(edition: Edition) -> (Arc<MockBackend>, Tools) {
-        let b = Arc::new(MockBackend::new("main", edition).with_status(Status::Connected));
+    fn one() -> (Arc<MockBackend>, Tools) {
+        let b = Arc::new(MockBackend::new("main").with_status(Status::Connected));
         let t = tools(vec![b.clone()]);
         (b, t)
     }
@@ -1476,13 +1366,13 @@ mod tests {
 
     #[test]
     fn schemas_are_valid() {
-        let (_, t) = one(Edition::Java);
+        let (_, t) = one();
         let specs = t.specs();
-        assert_eq!(specs.len(), 14);
+        assert_eq!(specs.len(), 13);
         let mut names: Vec<_> = specs.iter().map(|s| s.name.clone()).collect();
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 14);
+        assert_eq!(names.len(), 13);
         for s in specs {
             assert!(!s.description.is_empty());
             let schema: Value =
@@ -1505,7 +1395,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_tool_and_bad_args() {
-        let (_, t) = one(Edition::Java);
+        let (_, t) = one();
         assert!(matches!(
             t.call("nope", json!({})).await,
             Err(Error::Invalid(_))
@@ -1525,9 +1415,8 @@ mod tests {
 
     #[tokio::test]
     async fn target_resolution() {
-        let a =
-            Arc::new(MockBackend::new("a", Edition::Bedrock).with_status(Status::WaitingForClient));
-        let b = Arc::new(MockBackend::new("b", Edition::Java).with_status(Status::Connected));
+        let a = Arc::new(MockBackend::new("a").with_status(Status::WaitingForClient));
+        let b = Arc::new(MockBackend::new("b").with_status(Status::Connected));
         let t = tools(vec![a.clone(), b.clone()]);
         // Prefers the single connected one.
         assert_eq!(t.resolve(None).unwrap().name(), "b");
@@ -1556,8 +1445,8 @@ mod tests {
 
     #[tokio::test]
     async fn status_lists_all_with_notes() {
-        let a = Arc::new(MockBackend::new("a", Edition::Bedrock));
-        let b = Arc::new(MockBackend::new("b", Edition::Java).with_status(Status::Connected));
+        let a = Arc::new(MockBackend::new("a"));
+        let b = Arc::new(MockBackend::new("b").with_status(Status::Connected));
         b.update_snapshot(|s| {
             s.player_name = Some("Steve".into());
             s.entities = vec![crate::Entity {
@@ -1578,7 +1467,6 @@ mod tests {
         assert_eq!(arr[0]["auth_required"], true);
         assert_eq!(arr[0]["status"], "waiting_for_client");
         assert_eq!(arr[1]["player_name"], "Steve");
-        assert_eq!(arr[1]["edition"], "java");
         let v = t.call("status", json!({"target": "b"})).await.unwrap();
         assert_eq!(v.as_array().unwrap().len(), 1);
         t.clear_note("a", "auth_required");
@@ -1588,7 +1476,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_commands_strips_slash_and_stops_on_error() {
-        let (b, t) = one(Edition::Java);
+        let (b, t) = one();
         b.push_command_result(Ok(CommandResult {
             command: "time set day".into(),
             success: Some(true),
@@ -1615,7 +1503,7 @@ mod tests {
         assert_eq!(v["results"][0]["output"][0], "Set the time to 1000");
 
         // Continue past failures when asked; backend errors are reported per command.
-        let (b, t) = one(Edition::Bedrock);
+        let (b, t) = one();
         b.push_command_result(fail("a"));
         b.push_command_result(Err(Error::Timeout));
         let v = t
@@ -1631,7 +1519,7 @@ mod tests {
         assert_eq!(v["results"][1]["error"], "timed out");
 
         // Not connected always stops.
-        let (b, t) = one(Edition::Bedrock);
+        let (b, t) = one();
         b.push_command_result(Err(Error::NotConnected));
         let v = t
             .call(
@@ -1653,12 +1541,12 @@ mod tests {
 
     #[tokio::test]
     async fn build_dry_run_and_execution() {
-        let (b, t) = one(Edition::Bedrock);
+        let (b, t) = one();
         let mut args = sphere_args();
         args["dry_run"] = json!(true);
         let v = t.call("build", args).await.unwrap();
         let cmds = v["commands"].as_array().unwrap();
-        assert_eq!(cmds[0], "fill 0 64 0 4 64 4 stone");
+        assert_eq!(cmds[0], "fill 0 64 0 4 64 4 minecraft:stone");
         assert_eq!(v["command_count"].as_u64().unwrap() as usize, cmds.len());
         assert!(b.commands().is_empty());
 
@@ -1707,7 +1595,7 @@ mod tests {
         assert!(v["verify"]["matched"].as_u64().unwrap() > 100);
 
         // Failures are counted; with stop_on_error the build stops.
-        let (b, t) = one(Edition::Java);
+        let (b, t) = one();
         b.push_command_result(fail("x"));
         let mut args = sphere_args();
         args["stop_on_error"] = json!(true);
@@ -1717,7 +1605,7 @@ mod tests {
         assert_eq!(v["failures"][0]["index"], 0);
 
         // Verify reports unloaded positions and mismatches.
-        let (b, t) = one(Edition::Java);
+        let (b, t) = one();
         b.world_ref().set_block(
             &Dimension::Overworld,
             BlockPos::new(0, 64, 0),
@@ -1735,16 +1623,15 @@ mod tests {
         assert_eq!(v["verify"]["unknown"], 1);
         assert_eq!(v["verify"]["mismatches"][0]["actual"], "minecraft:dirt");
 
-        // Dry run with an explicit edition needs no proxy.
+        // A dry run needs no proxy.
         let t = tools(vec![]);
         let mut args = sphere_args();
         args["dry_run"] = json!(true);
-        args["edition"] = json!("java");
         let v = t.call("build", args).await.unwrap();
         assert_eq!(v["commands"][0], "fill 0 64 0 4 64 4 minecraft:stone");
     }
 
-    /// Apply `fill` / `setblock` commands (Java syntax, replace mode) to the mock's world.
+    /// Apply `fill` / `setblock` commands (replace mode) to the mock's world.
     fn apply_commands(b: &MockBackend) {
         let world = b.world_ref().clone();
         b.on_command(move |_, cmd| {
@@ -1780,18 +1667,18 @@ mod tests {
 
     #[tokio::test]
     async fn builds_are_quiet_by_default_and_run_commands_is_not() {
-        let (b, t) = one(Edition::Java);
+        let (b, t) = one();
         let v = t.call("build", sphere_args()).await.unwrap();
         assert_eq!(b.quiet_commands().len(), b.commands().len());
         assert_eq!(v["feedback_withheld"], v["commands_run"]);
         let mut args = sphere_args();
         args["quiet"] = json!(false);
-        let (b, t) = one(Edition::Java);
+        let (b, t) = one();
         let v = t.call("build", args).await.unwrap();
         assert!(b.quiet_commands().is_empty());
         assert!(v.get("feedback_withheld").is_none());
 
-        let (b, t) = one(Edition::Java);
+        let (b, t) = one();
         let v = t
             .call("run_commands", json!({"commands": ["time set day"]}))
             .await
@@ -1808,32 +1695,19 @@ mod tests {
         assert_eq!(b.quiet_commands(), vec!["time set day"]);
         assert_eq!(v["quiet"], true);
         assert_eq!(v["results"][0]["withheld"], 1);
-        // Bedrock cannot withhold: the flag is accepted and reported as not applied.
-        let (_, t) = one(Edition::Bedrock);
-        let v = t
-            .call(
-                "run_commands",
-                json!({"commands": ["time set day"], "quiet": true}),
-            )
-            .await
-            .unwrap();
-        assert_eq!(v["quiet"], false);
     }
 
-    fn tools_with_store(
-        tag: &str,
-        edition: Edition,
-    ) -> (Arc<MockBackend>, Tools, std::path::PathBuf) {
+    fn tools_with_store(tag: &str) -> (Arc<MockBackend>, Tools, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("mcbridge-tools-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let b = Arc::new(MockBackend::new("main", edition).with_status(Status::Connected));
+        let b = Arc::new(MockBackend::new("main").with_status(Status::Connected));
         let t = tools(vec![b.clone()]).with_structures_dir(&dir);
         (b, t, dir)
     }
 
     #[tokio::test]
     async fn structures_save_list_and_paste_rotated() {
-        let (b, t, dir) = tools_with_store("paste", Edition::Java);
+        let (b, t, dir) = tools_with_store("paste");
         b.set_data_version(Some(5141));
         apply_commands(&b);
         let w = b.world_ref().clone();
@@ -1939,27 +1813,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn structures_are_java_only() {
-        let (_, t, dir) = tools_with_store("bedrock", Edition::Bedrock);
-        let e = t
-            .call("structure_save", json!({"name": "x", "from": {"x": 0, "y": 0, "z": 0}, "to": {"x": 0, "y": 0, "z": 0}}))
-            .await
-            .unwrap_err();
-        assert!(matches!(e, Error::Unsupported(_)), "{e}");
-        let e = t
-            .call(
-                "structure_paste",
-                json!({"name": "x", "position": {"x": 0, "y": 0, "z": 0}}),
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(e, Error::Unsupported(_)), "{e}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
     async fn heightmap_rows() {
-        let (b, t) = one(Edition::Java);
+        let (b, t) = one();
         let w = b.world_ref();
         let d = Dimension::Overworld;
         // Chunk (0, 0): ground at y 60, a tree at (1, 1), water at (2, 0), an empty column at
@@ -2023,56 +1878,8 @@ mod tests {
         assert!(e.to_string().contains("from.y"), "{e}");
     }
 
-    #[tokio::test]
-    async fn place_blocks_stops_at_first_error() {
-        let (b, t) = one(Edition::Bedrock);
-        b.push_place_result(Ok(()));
-        b.push_place_result(Err(Error::Precondition("not holding stone".into())));
-        let v = t
-            .call(
-                "place_blocks",
-                json!({"delay_ms": 0, "blocks": [
-                    {"pos": {"x": 0, "y": 64, "z": 0}, "block": "stone"},
-                    {"pos": {"x": 1, "y": 64, "z": 0}, "block": "stone"},
-                    {"pos": {"x": 2, "y": 64, "z": 0}, "block": "stone"}
-                ]}),
-            )
-            .await
-            .unwrap();
-        assert_eq!(v["ok"], false);
-        assert_eq!(v["placed"], 1);
-        assert_eq!(v["error"]["index"], 1);
-        assert!(
-            v["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("not holding")
-        );
-        assert_eq!(b.calls().len(), 2);
-        assert_eq!(
-            b.calls()[0],
-            Call::Place(BlockPos::new(0, 64, 0), BlockState::new("stone"))
-        );
-        let v = t
-            .call(
-                "place_blocks",
-                json!({"blocks": [{"pos": {"x": 0, "y": 64, "z": 0}, "block": "dirt"}]}),
-            )
-            .await
-            .unwrap();
-        assert_eq!(v["ok"], true);
-        assert!(
-            t.call(
-                "place_blocks",
-                json!({"blocks": [{"pos": {"x": 0, "y": 64, "z": 0}, "block": "a[b"}]})
-            )
-            .await
-            .is_err()
-        );
-    }
-
     fn populated() -> (Arc<MockBackend>, Tools) {
-        let (b, t) = one(Edition::Java);
+        let (b, t) = one();
         let w = b.world_ref();
         let d = Dimension::Overworld;
         for x in 0..8 {
@@ -2185,7 +1992,7 @@ mod tests {
 
     #[tokio::test]
     async fn teleport_waits_for_moved_event() {
-        let (b, t) = one(Edition::Bedrock);
+        let (b, t) = one();
         b.on_command(|mb, _| {
             let events = mb.events_ref().clone();
             events.push(Event::Moved {
@@ -2212,7 +2019,7 @@ mod tests {
         assert_eq!(v["position"]["x"], 100.5);
 
         // No confirmation: times out and reports the snapshot position.
-        let (b, t) = one(Edition::Java);
+        let (b, t) = one();
         b.update_snapshot(|s| s.position = Some(Vec3::new(1.0, 2.0, 3.0)));
         let started = Instant::now();
         let v = t
@@ -2228,7 +2035,7 @@ mod tests {
         assert_eq!(v["position"]["x"], 1.0);
 
         // Command errors propagate.
-        let (b, t) = one(Edition::Java);
+        let (b, t) = one();
         b.push_command_result(Err(Error::NotConnected));
         assert_eq!(
             t.call("teleport", json!({"x": 0, "y": 0, "z": 0}))
@@ -2240,7 +2047,7 @@ mod tests {
 
     #[tokio::test]
     async fn players_entities_inventory_chat() {
-        let (b, t) = one(Edition::Java);
+        let (b, t) = one();
         b.update_snapshot(|s| {
             s.position = Some(Vec3::new(0.0, 64.0, 0.0));
             s.players = vec![PlayerInfo {
@@ -2293,7 +2100,7 @@ mod tests {
 
     #[tokio::test]
     async fn events_poll_and_long_poll() {
-        let (b, t) = one(Edition::Java);
+        let (b, t) = one();
         let log = b.events_ref().clone();
         let v = t.call("events", json!({})).await.unwrap();
         assert_eq!(v["count"], 0);
@@ -2331,7 +2138,7 @@ mod tests {
         assert_eq!(v["next"], 3);
 
         // Gap detection after ring-buffer overflow (default capacity is 20_000).
-        let small = Arc::new(MockBackend::new("s", Edition::Java));
+        let small = Arc::new(MockBackend::new("s"));
         let t = tools(vec![small.clone()]);
         for i in 0..20_100 {
             small.events_ref().push(Event::TimeChanged { time: i });

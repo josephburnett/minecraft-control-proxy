@@ -182,7 +182,7 @@ async fn live_dial_direct() {
     assert_eq!(finished.profile.name, "mcbridge");
     assert_eq!(ready.profile, finished.profile);
 
-    let snapshot = Arc::new(SnapshotStore::new(mccore::Edition::Java));
+    let snapshot = Arc::new(SnapshotStore::new());
     let world = Arc::new(World::new());
     let events = Arc::new(EventLog::new(100_000));
     let observer = Arc::new(Observer::new(
@@ -323,11 +323,6 @@ async fn live_chain_through_proxy() {
             if kind == "system" && message == "<mcbridge> hello from mcbridge")
     });
     assert!(seen, "tellraw chat echoed");
-
-    let err = proxy
-        .place_block(BlockPos::new(0, 0, 0), &mccore::BlockState::new("stone"))
-        .await;
-    assert!(matches!(err, Err(mccore::Error::Unsupported(_))));
 
     // Disconnect: the listener stays up and the snapshot resets.
     bot_run.abort();
@@ -614,7 +609,7 @@ async fn live_observe_direct() {
     let v = bot.leg.version;
     eprintln!("logged in as {} with {v:?}", f.profile.name);
 
-    let snapshot = Arc::new(SnapshotStore::new(mccore::Edition::Java));
+    let snapshot = Arc::new(SnapshotStore::new());
     let world = Arc::new(World::new());
     let events = Arc::new(EventLog::new(100_000));
     let observer = Observer::new(snapshot.clone(), world.clone(), events.clone());

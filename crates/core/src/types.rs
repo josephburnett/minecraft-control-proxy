@@ -1,23 +1,7 @@
-//! Shared data model. Everything is edition-agnostic and serializable so tools can return it directly.
+//! Shared data model. Everything is serializable so tools can return it directly.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Edition {
-    Bedrock,
-    Java,
-}
-
-impl std::fmt::Display for Edition {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Edition::Bedrock => write!(f, "bedrock"),
-            Edition::Java => write!(f, "java"),
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,22 +9,12 @@ pub enum Dimension {
     Overworld,
     Nether,
     End,
-    /// Custom or unknown dimension, by its identifier (Java) or numeric id (Bedrock).
+    /// Custom or unknown dimension, by its identifier.
     Other(String),
 }
 
 impl Dimension {
-    /// Bedrock numeric dimension ids.
-    pub fn from_bedrock_id(id: i32) -> Dimension {
-        match id {
-            0 => Dimension::Overworld,
-            1 => Dimension::Nether,
-            2 => Dimension::End,
-            other => Dimension::Other(other.to_string()),
-        }
-    }
-
-    /// Java dimension identifiers such as `minecraft:overworld`.
+    /// Dimension identifiers such as `minecraft:overworld`.
     pub fn from_java_id(id: &str) -> Dimension {
         match id {
             "minecraft:overworld" => Dimension::Overworld,
@@ -96,8 +70,8 @@ impl Vec3 {
 
 /// A block identified by its namespaced name and (optional) state properties.
 ///
-/// Both editions are normalized to this: Bedrock block NBT (`name` + `states`) and Java block
-/// states (`name[prop=value,...]`). Names always carry a namespace (`minecraft:stone`).
+/// The protocol's block states (`name[prop=value,...]`) are normalized to this. Names always
+/// carry a namespace (`minecraft:stone`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BlockState {
     pub name: String,
@@ -187,7 +161,7 @@ pub struct Entity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayerInfo {
     pub name: String,
-    /// XUID (Bedrock) or UUID (Java).
+    /// Profile UUID.
     pub id: String,
 }
 

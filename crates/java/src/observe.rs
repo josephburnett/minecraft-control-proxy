@@ -1018,7 +1018,7 @@ mod tests {
     use crate::packets::play::*;
     use crate::packets::slot::ItemStack as WireItem;
     use crate::packets::{Property, Reason};
-    use mccore::{BlockState, Edition, GameMode};
+    use mccore::{BlockState, GameMode};
     use std::sync::Arc;
 
     struct T {
@@ -1031,7 +1031,7 @@ mod tests {
 
     impl T {
         fn new() -> T {
-            let snap = Arc::new(SnapshotStore::new(Edition::Java));
+            let snap = Arc::new(SnapshotStore::new());
             let world = Arc::new(World::new());
             let events = Arc::new(EventLog::new(100_000));
             T {

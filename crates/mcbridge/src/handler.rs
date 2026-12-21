@@ -58,19 +58,18 @@ as the player. Each configured proxy has a name; pass it as `target` only when s
 
 Start with `status` to see whether a game client is connected (status `connected`), who the player \
 is, and where they are. Notes such as `auth_required` mean the proxy cannot sign in upstream until \
-someone runs `mcbridge auth <edition>` in a terminal. `unsupported_version` means the game client \
+someone runs `mcbridge auth` in a terminal. `unsupported_version` means the game client \
 is newer than the proxy's data: the player can play, but observation and the acting tools are off \
 until mcbridge is updated (`make add-version`); tell the user rather than retrying.
 
 - `run_commands`: run commands as the player, in order, with per-command output.
 - `build`: build boxes, hollow boxes, spheres, cylinders, lines and explicit block lists with the \
 fewest /fill and /setblock commands. Use `dry_run` to preview and `verify` to check the result. \
-Its command feedback is kept out of the player's chat (Java).
+Its command feedback is kept out of the player's chat.
 - `structure_save`, `structure_list`, `structure_paste`: save a region of loaded blocks as a \
 Sponge `.schem` file, list saved and downloaded ones, and paste one rotated or mirrored at a \
 position (the minimum corner of the result). Save a site before building on it to be able to undo \
-(paste it back with `skip_air` false). Java only.
-- `place_blocks`: real client block placement for detail work where commands are not allowed.
+(paste it back with `skip_air` false).
 - `blocks`: query loaded chunks (at, region, find, surface, heightmap). Survey a building site with \
 one `heightmap` (with `ground` to see through trees) rather than many `surface` calls.
 - `teleport`: /tp with confirmation from the stream.
@@ -83,12 +82,12 @@ Commands need the player to have permission on the server (operator or cheats en
 mod tests {
     use super::*;
     use mccore::testing::MockBackend;
-    use mccore::{Backend, CommandResult, Edition, Error, Status};
+    use mccore::{Backend, CommandResult, Error, Status};
     use mcp::Content;
     use serde_json::json;
 
     fn handler() -> (Arc<MockBackend>, ToolsHandler) {
-        let b = Arc::new(MockBackend::new("main", Edition::Java).with_status(Status::Connected));
+        let b = Arc::new(MockBackend::new("main").with_status(Status::Connected));
         let tools = Tools::new(vec![b.clone() as Arc<dyn Backend>]);
         (b, ToolsHandler::new(Arc::new(tools)))
     }

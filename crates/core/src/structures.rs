@@ -600,9 +600,9 @@ pub fn plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::World;
     use crate::build;
     use crate::transform::Mirror;
-    use crate::{Edition, World};
 
     fn p(x: i32, y: i32, z: i32) -> BlockPos {
         BlockPos::new(x, y, z)
@@ -779,7 +779,7 @@ mod tests {
         assert_eq!(plan_.max, p(103, 72, 102));
         assert_eq!(plan_.placed, 12 + 2 + 3);
         assert_eq!(plan_.skipped_air, 36 - 17);
-        let compiled = build::compile(Edition::Java, &plan_.shapes).unwrap();
+        let compiled = build::compile(&plan_.shapes).unwrap();
         let c = &compiled.commands;
         let pos = |needle: &str| c.iter().position(|x| x.contains(needle)).unwrap();
         assert!(
@@ -796,14 +796,14 @@ mod tests {
         // Without skip_air the site is cleared first.
         let full = plan(&s, Transform::default(), p(0, 0, 0), false).unwrap();
         assert_eq!(full.placed, 36);
-        let compiled = build::compile(Edition::Java, &full.shapes).unwrap();
+        let compiled = build::compile(&full.shapes).unwrap();
         assert!(compiled.commands[0].contains("minecraft:air"));
 
         // Rotated 90: the 4x3 footprint becomes 3x4 and the door faces east.
         let t = Transform::new(90, Mirror::None).unwrap();
         let r = plan(&s, t, p(0, 0, 0), true).unwrap();
         assert_eq!(r.max, p(2, 2, 3));
-        let compiled = build::compile(Edition::Java, &r.shapes).unwrap();
+        let compiled = build::compile(&r.shapes).unwrap();
         // Door at (1, _, 0) moves to (2, _, 1).
         assert!(
             compiled.commands.iter().any(|c| c.starts_with(
@@ -828,7 +828,7 @@ mod tests {
             _ => BlockState::new("stone"),
         });
         let pl = plan(&s, Transform::default(), p(0, 0, 0), true).unwrap();
-        let compiled = build::compile(Edition::Java, &pl.shapes).unwrap();
+        let compiled = build::compile(&pl.shapes).unwrap();
         let c = &compiled.commands;
         let foot = c.iter().position(|x| x.contains("part=foot")).unwrap();
         assert!(c[foot + 1].starts_with("setblock 1 0 0 ") && c[foot + 1].contains("part=head"));

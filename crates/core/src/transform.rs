@@ -1,4 +1,4 @@
-//! Rotating and mirroring structures: positions and Java block state properties.
+//! Rotating and mirroring structures: positions and block state properties.
 //!
 //! A [`Transform`] is a mirror followed by a clockwise rotation seen from above (north up, x
 //! east, z south), the order Minecraft's structure placement uses. `mirror: x` flips along the

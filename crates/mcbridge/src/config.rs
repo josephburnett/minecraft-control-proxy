@@ -44,7 +44,7 @@ struct RawConfig {
 #[serde(deny_unknown_fields)]
 struct RawProxy {
     name: String,
-    /// Left over from configs written when mcbridge also proxied Bedrock: only "java" is accepted.
+    /// Older configs name the edition of each proxy; only "java" is accepted.
     #[serde(default)]
     edition: Option<String>,
     #[serde(default)]

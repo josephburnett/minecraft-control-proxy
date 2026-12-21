@@ -5,10 +5,7 @@
 use crate::config::{Config, ProxyConfig};
 use crate::handler::{INSTRUCTIONS, ToolsHandler};
 use mccore::tools::Tools;
-use mccore::{
-    Backend, BlockPos, BlockState, BoxFuture, CommandResult, Edition, Error, EventLog, Snapshot,
-    Status, World,
-};
+use mccore::{Backend, BoxFuture, CommandResult, Error, EventLog, Snapshot, Status, World};
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::Path;
@@ -46,11 +43,8 @@ impl Backend for Unavailable {
     fn name(&self) -> &str {
         &self.name
     }
-    fn edition(&self) -> Edition {
-        Edition::Java
-    }
     fn snapshot(&self) -> Snapshot {
-        let mut s = Snapshot::empty(Edition::Java);
+        let mut s = Snapshot::empty();
         s.status = Status::Disconnected;
         s
     }
@@ -72,13 +66,12 @@ impl Backend for Unavailable {
         let e = self.err();
         Box::pin(async move { Err(e) })
     }
-    fn place_block<'a>(
+    fn run_command_quiet<'a>(
         &'a self,
-        _pos: BlockPos,
-        _block: &'a BlockState,
-    ) -> BoxFuture<'a, Result<(), Error>> {
-        let e = self.err();
-        Box::pin(async move { Err(e) })
+        command: &'a str,
+        timeout: Duration,
+    ) -> BoxFuture<'a, Result<CommandResult, Error>> {
+        self.run_command(command, timeout)
     }
 }
 

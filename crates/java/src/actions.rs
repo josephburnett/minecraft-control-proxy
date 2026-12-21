@@ -294,7 +294,7 @@ mod tests {
     use crate::packets::Text;
     use crate::packets::play::SystemChat;
     use crate::session::Phase;
-    use mccore::{Edition, SnapshotStore, World};
+    use mccore::{SnapshotStore, World};
     use std::collections::HashMap;
     use tokio::time::Instant;
 
@@ -325,7 +325,7 @@ mod tests {
     /// `system_chat` lines (delay ms, text, overlay), fed through the observer as the relay
     /// would.
     fn fake(script: Script) -> Fake {
-        let snap = Arc::new(SnapshotStore::new(Edition::Java));
+        let snap = Arc::new(SnapshotStore::new());
         let events = Arc::new(EventLog::new(1000));
         let observer = Arc::new(Observer::new(snap, Arc::new(World::new()), events.clone()));
         let actions = Arc::new(Actions::new(observer.clone(), events.clone()));
@@ -519,7 +519,7 @@ mod tests {
     async fn not_connected_without_a_session_in_play() {
         let events = Arc::new(EventLog::new(10));
         let observer = Arc::new(Observer::new(
-            Arc::new(SnapshotStore::new(Edition::Java)),
+            Arc::new(SnapshotStore::new()),
             Arc::new(World::new()),
             events.clone(),
         ));

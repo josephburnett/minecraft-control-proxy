@@ -7,7 +7,6 @@ use std::sync::Mutex;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub status: Status,
-    pub edition: Edition,
     pub server: Option<String>,
     pub player_name: Option<String>,
     pub player_id: Option<String>,
@@ -34,10 +33,9 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn empty(edition: Edition) -> Snapshot {
+    pub fn empty() -> Snapshot {
         Snapshot {
             status: Status::WaitingForClient,
-            edition,
             server: None,
             player_name: None,
             player_id: None,
@@ -63,10 +61,16 @@ pub struct SnapshotStore {
     inner: Mutex<Snapshot>,
 }
 
+impl Default for SnapshotStore {
+    fn default() -> Self {
+        SnapshotStore::new()
+    }
+}
+
 impl SnapshotStore {
-    pub fn new(edition: Edition) -> SnapshotStore {
+    pub fn new() -> SnapshotStore {
         SnapshotStore {
-            inner: Mutex::new(Snapshot::empty(edition)),
+            inner: Mutex::new(Snapshot::empty()),
         }
     }
 
@@ -79,12 +83,11 @@ impl SnapshotStore {
         f(&mut g)
     }
 
-    /// Reset per-session state while keeping edition and server.
+    /// Reset per-session state while keeping the server.
     pub fn reset_session(&self, status: Status) {
         self.update(|s| {
-            let edition = s.edition;
             let server = s.server.clone();
-            *s = Snapshot::empty(edition);
+            *s = Snapshot::empty();
             s.server = server;
             s.status = status;
         });

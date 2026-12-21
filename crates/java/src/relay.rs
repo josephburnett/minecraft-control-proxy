@@ -522,7 +522,7 @@ pub(crate) mod tests {
     use crate::packets::play::{self, ChatCommand, MovePlayerPos, SpawnInfo, SystemChat};
     use crate::packets::{Text, ids};
     use crate::session::tests::{DuplexLeg, pair};
-    use mccore::{Edition, Event, EventLog, SnapshotStore, Status, Vec3, World};
+    use mccore::{Event, EventLog, SnapshotStore, Status, Vec3, World};
     use std::time::Duration;
 
     pub struct Harness {
@@ -560,7 +560,7 @@ pub(crate) mod tests {
             leg.phase = Phase::Configuration;
         }
         c_leg.phase = Phase::Configuration;
-        let snapshot = Arc::new(SnapshotStore::new(Edition::Java));
+        let snapshot = Arc::new(SnapshotStore::new());
         let world = Arc::new(World::new());
         let events = Arc::new(EventLog::new(10_000));
         let observer = Arc::new(Observer::new(
@@ -965,7 +965,7 @@ pub(crate) mod tests {
         c_leg.inbound.push(&crate::frame::encode_frame(&info, None));
         let mut u_leg = u_leg;
         u_leg.phase = Phase::Configuration;
-        let snapshot = Arc::new(SnapshotStore::new(Edition::Java));
+        let snapshot = Arc::new(SnapshotStore::new());
         let observer = Arc::new(Observer::new(
             snapshot,
             Arc::new(World::new()),

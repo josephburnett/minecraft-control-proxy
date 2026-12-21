@@ -22,8 +22,8 @@ use crate::session::{
 };
 use crate::{Config, ServerStatus, UpstreamConfig};
 use mccore::{
-    Backend, BlockPos, BlockState, BoxFuture, CommandResult, Edition, Error, Event, EventLog,
-    Snapshot, SnapshotStore, Status, World,
+    Backend, BoxFuture, CommandResult, Error, Event, EventLog, Snapshot, SnapshotStore, Status,
+    World,
 };
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -86,7 +86,7 @@ impl Proxy {
         } else {
             None
         };
-        let snapshot = Arc::new(SnapshotStore::new(Edition::Java));
+        let snapshot = Arc::new(SnapshotStore::new());
         let world = Arc::new(World::new());
         let events = Arc::new(EventLog::default());
         let observer = Arc::new(Observer::new(
@@ -466,10 +466,6 @@ impl Backend for Proxy {
         &self.config.name
     }
 
-    fn edition(&self) -> Edition {
-        Edition::Java
-    }
-
     fn snapshot(&self) -> Snapshot {
         self.snapshot.get()
     }
@@ -512,29 +508,11 @@ impl Backend for Proxy {
         })
     }
 
-    fn quiet_supported(&self) -> bool {
-        true
-    }
-
     fn data_version(&self) -> Option<i32> {
         self.session_version
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .map(|v| v.data_version())
-    }
-
-    fn place_block<'a>(
-        &'a self,
-        _pos: BlockPos,
-        _block: &'a BlockState,
-    ) -> BoxFuture<'a, Result<(), Error>> {
-        Box::pin(async {
-            Err(Error::Unsupported(
-                "faithful block placement is not implemented for Java; use the `build` tool \
-                 (setblock/fill commands) instead"
-                    .into(),
-            ))
-        })
     }
 }
 
@@ -624,14 +602,7 @@ mod tests {
             Err(Error::NotConnected)
         );
         assert_eq!(proxy.send_chat("hi").await, Err(Error::NotConnected));
-        assert!(matches!(
-            proxy
-                .place_block(BlockPos::new(0, 0, 0), &BlockState::new("stone"))
-                .await,
-            Err(Error::Unsupported(m)) if m.contains("build")
-        ));
         assert_eq!(proxy.name(), "test");
-        assert_eq!(proxy.edition(), Edition::Java);
         assert_eq!(proxy.snapshot().server, Some(dead.to_string()));
 
         // A game client is told why it cannot join, and the proxy goes back to waiting.

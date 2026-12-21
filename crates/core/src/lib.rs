@@ -1,9 +1,8 @@
-//! Edition-agnostic core of mcbridge.
+//! Core of mcbridge, independent of the wire protocol.
 //!
-//! Everything here is shared by the Bedrock and Java backends and by the MCP tool layer:
-//! the data model ([`types`]), the [`EventLog`], the block [`World`], the [`Snapshot`] of
-//! live player/server state, the [`Backend`] trait that each edition implements, and the
-//! MCP [`tools`] executed against backends.
+//! The data model ([`types`]), the [`EventLog`], the block [`World`], the [`Snapshot`] of
+//! live player/server state, the [`Backend`] trait that the Java proxy implements (and test
+//! doubles stand in for), and the MCP [`tools`] executed against backends.
 
 pub mod build;
 pub mod events;
@@ -35,9 +34,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub enum Error {
     /// No game client / upstream session is active.
     NotConnected,
-    /// The operation is not available on this edition or in this state.
+    /// The operation is not available in this state.
     Unsupported(String),
-    /// The action's preconditions are not met (e.g. wrong held item for a placement).
+    /// The action's preconditions are not met (e.g. part of a region is not loaded).
     Precondition(String),
     /// A reply was not observed in time.
     Timeout,
@@ -75,7 +74,7 @@ impl From<std::io::Error> for Error {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CommandResult {
     pub command: String,
-    /// `None` when the edition cannot tell (Java gives no structured result).
+    /// `None` when no feedback arrived to tell.
     pub success: Option<bool>,
     /// Output lines attributed to this command, already resolved to plain text.
     pub output: Vec<String>,
@@ -89,14 +88,13 @@ fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
-/// An edition backend: one proxy (listener + upstream) that exposes observation and actions.
+/// One proxy (listener + upstream) that exposes observation and actions.
 ///
 /// Implementations must be cheap to clone behind an `Arc` and safe to call from the MCP task
 /// while the relay tasks run. Observation methods never block on the network.
 pub trait Backend: Send + Sync {
     /// Stable name of this proxy from the configuration (`target` in tools).
     fn name(&self) -> &str;
-    fn edition(&self) -> Edition;
     /// Current connection status and player/server state.
     fn snapshot(&self) -> Snapshot;
     /// Shared block world filled from the stream.
@@ -115,33 +113,15 @@ pub trait Backend: Send + Sync {
     ) -> BoxFuture<'a, Result<CommandResult, Error>>;
 
     /// Like [`run_command`](Self::run_command), but the command's feedback is withheld from the
-    /// game client where the backend can attribute it safely (see [`quiet_supported`]). The
-    /// output is collected as usual. The default runs the command normally.
-    ///
-    /// [`quiet_supported`]: Self::quiet_supported
+    /// game client where it can be attributed safely. The output is collected as usual.
     fn run_command_quiet<'a>(
         &'a self,
         command: &'a str,
         timeout: Duration,
-    ) -> BoxFuture<'a, Result<CommandResult, Error>> {
-        self.run_command(command, timeout)
-    }
+    ) -> BoxFuture<'a, Result<CommandResult, Error>>;
 
-    /// Whether [`run_command_quiet`](Self::run_command_quiet) can withhold feedback.
-    fn quiet_supported(&self) -> bool {
-        false
-    }
-
-    /// Minecraft data version of the current session (Java `DataVersion`), when known.
+    /// Minecraft data version of the current session (`DataVersion`), when known.
     fn data_version(&self) -> Option<i32> {
         None
     }
-
-    /// Place a block with the faithful client packet sequence. Backends that cannot return
-    /// [`Error::Unsupported`].
-    fn place_block<'a>(
-        &'a self,
-        pos: BlockPos,
-        block: &'a BlockState,
-    ) -> BoxFuture<'a, Result<(), Error>>;
 }

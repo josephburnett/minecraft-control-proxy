@@ -123,7 +123,7 @@ impl World {
         });
     }
 
-    /// Drop everything (new session or dimension change on Bedrock).
+    /// Drop everything (new session or dimension change).
     pub fn clear(&self) {
         let mut g = self.lock();
         g.chunks.clear();

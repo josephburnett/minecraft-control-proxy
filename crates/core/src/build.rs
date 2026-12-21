@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
-/// Largest number of blocks a single `/fill` may touch (both editions).
+/// Largest number of blocks a single `/fill` may touch.
 pub const MAX_FILL_VOLUME: u64 = 32768;
 
 /// Largest bounding-box volume of a voxelized shape (sphere, cylinder, line, block list).
@@ -161,43 +161,13 @@ struct Op {
     mode: Mode,
 }
 
-/// Render a block state in the command syntax of an edition.
-///
-/// Java: `minecraft:name[prop=value,...]`. Bedrock: `name ["prop"=value,...]` with numbers and
-/// booleans unquoted and strings quoted (the space separates the states argument).
-pub fn render_block(edition: Edition, block: &BlockState) -> String {
-    match edition {
-        Edition::Java => block.to_string(),
-        Edition::Bedrock => {
-            let name = block.name.strip_prefix("minecraft:").unwrap_or(&block.name);
-            if block.properties.is_empty() {
-                return name.to_string();
-            }
-            let states: Vec<String> = block
-                .properties
-                .iter()
-                .map(|(k, v)| format!("\"{k}\"={}", bedrock_value(v)))
-                .collect();
-            format!("{name} [{}]", states.join(","))
-        }
-    }
-}
-
-fn bedrock_value(v: &str) -> String {
-    let quoted = v.len() >= 2 && v.starts_with('"') && v.ends_with('"');
-    if quoted || v == "true" || v == "false" || v.parse::<i64>().is_ok() {
-        v.to_string()
-    } else {
-        format!("\"{v}\"")
-    }
-}
-
 fn parse_block(s: &str) -> Result<BlockState, Error> {
     BlockState::parse(s).ok_or_else(|| Error::Invalid(format!("invalid block state {s:?}")))
 }
 
-fn render_op(edition: Edition, op: &Op) -> String {
-    let b = render_block(edition, &op.block);
+/// The command for one op; blocks render as `minecraft:name[prop=value,...]`.
+fn render_op(op: &Op) -> String {
+    let b = &op.block;
     let [x0, y0, z0] = op.cuboid.min;
     let [x1, y1, z1] = op.cuboid.max;
     if op.cuboid.volume() == 1 && op.mode == Mode::Replace {
@@ -863,13 +833,13 @@ fn resolve(shape: &Shape) -> Result<Resolved, Error> {
     }
 }
 
-/// Compile shapes into commands for the given edition. Commands carry no leading slash.
-pub fn compile(edition: Edition, shapes: &[Shape]) -> Result<Plan, Error> {
+/// Compile shapes into commands. Commands carry no leading slash.
+pub fn compile(shapes: &[Shape]) -> Result<Plan, Error> {
     let mut commands = Vec::new();
     let mut blocks = 0;
     for shape in shapes {
         let r = resolve(shape)?;
-        commands.extend(r.ops.iter().map(|op| render_op(edition, op)));
+        commands.extend(r.ops.iter().map(render_op));
         blocks += r.regions.iter().map(Region::count).sum::<u64>();
     }
     Ok(Plan { commands, blocks })
@@ -951,35 +921,12 @@ mod tests {
     use super::*;
     use crate::World;
 
-    const BOTH: [Edition; 2] = [Edition::Java, Edition::Bedrock];
-
     fn p(x: i32, y: i32, z: i32) -> BlockPos {
         BlockPos::new(x, y, z)
     }
 
-    /// Parse a block argument back from either edition's syntax.
-    fn parse_rendered(edition: Edition, tokens: &[&str]) -> (BlockState, usize) {
-        match edition {
-            Edition::Java => (BlockState::parse(tokens[0]).unwrap(), 1),
-            Edition::Bedrock => {
-                let mut b = BlockState::new(tokens[0]);
-                if tokens.len() > 1 && tokens[1].starts_with('[') {
-                    let inner = tokens[1].trim_start_matches('[').trim_end_matches(']');
-                    for kv in inner.split(',') {
-                        let (k, v) = kv.split_once('=').unwrap();
-                        b.properties
-                            .insert(k.trim_matches('"').into(), v.trim_matches('"').into());
-                    }
-                    (b, 2)
-                } else {
-                    (b, 1)
-                }
-            }
-        }
-    }
-
     /// Execute a plan against a World the way the game would.
-    fn rasterize(edition: Edition, plan: &Plan) -> World {
+    fn rasterize(plan: &Plan) -> World {
         let w = World::new();
         let d = Dimension::Overworld;
         for cmd in &plan.commands {
@@ -987,14 +934,14 @@ mod tests {
             let n = |i: usize| t[i].parse::<i32>().unwrap();
             match t[0] {
                 "setblock" => {
-                    let (b, _) = parse_rendered(edition, &t[4..]);
+                    let b = BlockState::parse(t[4]).unwrap();
                     w.set_block(&d, p(n(1), n(2), n(3)), b);
                 }
                 "fill" => {
                     let c = Cuboid::new(p(n(1), n(2), n(3)), p(n(4), n(5), n(6)));
                     assert!(c.volume() <= MAX_FILL_VOLUME, "{cmd}");
-                    let (b, used) = parse_rendered(edition, &t[7..]);
-                    let mode = t.get(7 + used).copied().unwrap_or("replace");
+                    let b = BlockState::parse(t[7]).unwrap();
+                    let mode = t.get(8).copied().unwrap_or("replace");
                     for i in 0..c.volume() {
                         let q = c.cell(i);
                         let shell = c.interior().is_none_or(|ic| !ic.contains(q));
@@ -1013,9 +960,9 @@ mod tests {
     }
 
     /// Compare the rasterized plan to the shape's direct voxelization over a bounding box.
-    fn assert_matches(edition: Edition, shape: &Shape, expect: &HashMap<BlockPos, BlockState>) {
-        let plan = compile(edition, std::slice::from_ref(shape)).unwrap();
-        let w = rasterize(edition, &plan);
+    fn assert_matches(shape: &Shape, expect: &HashMap<BlockPos, BlockState>) {
+        let plan = compile(std::slice::from_ref(shape)).unwrap();
+        let w = rasterize(&plan);
         let d = Dimension::Overworld;
         let positions: Vec<BlockPos> = expect.keys().copied().collect();
         let b = bbox(&positions).unwrap();
@@ -1028,11 +975,7 @@ mod tests {
             let got = w
                 .block_at(&d, q)
                 .filter(|s| !s.is_air() || expect.contains_key(&q));
-            assert_eq!(
-                got.as_ref(),
-                expect.get(&q),
-                "{edition} at {q:?} for {shape:?}"
-            );
+            assert_eq!(got.as_ref(), expect.get(&q), "at {q:?} for {shape:?}");
         }
         assert_eq!(plan.blocks as usize, expect.len());
     }
@@ -1044,73 +987,51 @@ mod tests {
 
     #[test]
     fn box_and_setblock_exact() {
-        for e in BOTH {
-            let stone = if e == Edition::Java {
-                "minecraft:stone"
-            } else {
-                "stone"
-            };
-            let plan = compile(
-                e,
-                &[
-                    Shape::Box {
-                        from: p(2, 66, 2),
-                        to: p(0, 64, 0),
-                        block: "stone".into(),
-                    },
-                    Shape::Box {
-                        from: p(5, 5, 5),
-                        to: p(5, 5, 5),
-                        block: "stone".into(),
-                    },
-                ],
-            )
-            .unwrap();
-            assert_eq!(
-                plan.commands,
-                vec![
-                    format!("fill 0 64 0 2 66 2 {stone}"),
-                    format!("setblock 5 5 5 {stone}")
-                ]
-            );
-            assert_eq!(plan.blocks, 28);
-        }
+        let plan = compile(&[
+            Shape::Box {
+                from: p(2, 66, 2),
+                to: p(0, 64, 0),
+                block: "stone".into(),
+            },
+            Shape::Box {
+                from: p(5, 5, 5),
+                to: p(5, 5, 5),
+                block: "stone".into(),
+            },
+        ])
+        .unwrap();
+        assert_eq!(
+            plan.commands,
+            vec![
+                "fill 0 64 0 2 66 2 minecraft:stone",
+                "setblock 5 5 5 minecraft:stone"
+            ]
+        );
+        assert_eq!(plan.blocks, 28);
     }
 
     #[test]
     fn block_state_syntax() {
         let s = BlockState::parse("stone_slab[top_slot_bit=true,stone_slab_type=smooth_stone,n=3]")
             .unwrap();
-        assert_eq!(
-            render_block(Edition::Java, &s),
-            "minecraft:stone_slab[n=3,stone_slab_type=smooth_stone,top_slot_bit=true]"
-        );
-        assert_eq!(
-            render_block(Edition::Bedrock, &s),
-            "stone_slab [\"n\"=3,\"stone_slab_type\"=\"smooth_stone\",\"top_slot_bit\"=true]"
-        );
-        let plan = compile(
-            Edition::Bedrock,
-            &[Shape::Box {
-                from: p(0, 0, 0),
-                to: p(1, 0, 0),
-                block: "oak_log[pillar_axis=x]".into(),
-            }],
-        )
+        let plan = compile(&[Shape::Box {
+            from: p(0, 0, 0),
+            to: p(0, 0, 0),
+            block: s.to_string(),
+        }])
         .unwrap();
         assert_eq!(
             plan.commands,
-            vec!["fill 0 0 0 1 0 0 oak_log [\"pillar_axis\"=\"x\"]"]
+            vec![
+                "setblock 0 0 0 minecraft:stone_slab[n=3,stone_slab_type=smooth_stone,top_slot_bit=true]"
+            ]
         );
         assert!(
-            compile(
-                Edition::Java,
-                &[Shape::Line {
-                    from: p(0, 0, 0),
-                    to: p(1, 0, 0),
-                    block: "stone[oops".into()
-                }]
-            )
+            compile(&[Shape::Line {
+                from: p(0, 0, 0),
+                to: p(1, 0, 0),
+                block: "stone[oops".into()
+            }])
             .is_err()
         );
     }
@@ -1123,7 +1044,7 @@ mod tests {
             block: "glass".into(),
             inner: inner.map(Into::into),
         };
-        let j = |s: Shape| compile(Edition::Java, &[s]).unwrap().commands;
+        let j = |s: Shape| compile(&[s]).unwrap().commands;
         assert_eq!(
             j(hb(None)),
             vec!["fill 0 0 0 4 4 4 minecraft:glass outline"]
@@ -1143,9 +1064,7 @@ mod tests {
             j(hb(Some("glass"))),
             vec!["fill 0 0 0 4 4 4 minecraft:glass"]
         );
-        let b = compile(Edition::Bedrock, &[hb(None)]).unwrap();
-        assert_eq!(b.commands, vec!["fill 0 0 0 4 4 4 glass outline"]);
-        assert_eq!(b.blocks, 125 - 27);
+        assert_eq!(compile(&[hb(None)]).unwrap().blocks, 125 - 27);
         // Too thin for an interior: plain fill.
         let thin = Shape::HollowBox {
             from: p(0, 0, 0),
@@ -1174,30 +1093,28 @@ mod tests {
 
     #[test]
     fn large_hollow_boxes_rasterize_and_respect_limit() {
-        for e in BOTH {
-            let c = Cuboid::new(p(0, 0, 0), p(49, 29, 49));
-            for inner in [None, Some("air"), Some("dirt")] {
-                let shape = Shape::HollowBox {
-                    from: p(0, 0, 0),
-                    to: p(49, 29, 49),
-                    block: "stone".into(),
-                    inner: inner.map(Into::into),
-                };
-                let plan = compile(e, std::slice::from_ref(&shape)).unwrap();
-                match inner {
-                    None => assert_eq!(plan.commands.len(), 6),
-                    Some(_) => assert_eq!(plan.commands.len(), 5),
+        let c = Cuboid::new(p(0, 0, 0), p(49, 29, 49));
+        for inner in [None, Some("air"), Some("dirt")] {
+            let shape = Shape::HollowBox {
+                from: p(0, 0, 0),
+                to: p(49, 29, 49),
+                block: "stone".into(),
+                inner: inner.map(Into::into),
+            };
+            let plan = compile(std::slice::from_ref(&shape)).unwrap();
+            match inner {
+                None => assert_eq!(plan.commands.len(), 6),
+                Some(_) => assert_eq!(plan.commands.len(), 5),
+            }
+            if inner == Some("air") {
+                // Air is compared as a block here.
+                let w = rasterize(&plan);
+                let ex = hollow_expect(c, "stone", inner);
+                for (q, b) in ex {
+                    assert_eq!(w.block_at(&Dimension::Overworld, q), Some(b));
                 }
-                if inner == Some("air") {
-                    // Air is compared as a block here.
-                    let w = rasterize(e, &plan);
-                    let ex = hollow_expect(c, "stone", inner);
-                    for (q, b) in ex {
-                        assert_eq!(w.block_at(&Dimension::Overworld, q), Some(b));
-                    }
-                } else {
-                    assert_matches(e, &shape, &hollow_expect(c, "stone", inner));
-                }
+            } else {
+                assert_matches(&shape, &hollow_expect(c, "stone", inner));
             }
         }
     }
@@ -1215,63 +1132,53 @@ mod tests {
         assert!(parts.iter().all(|c| c.volume() <= MAX_FILL_VOLUME));
         assert_eq!(parts.iter().map(Cuboid::volume).sum::<u64>(), 90000);
         assert_eq!(parts.len(), 3);
-        for e in BOTH {
-            let plan = compile(
-                e,
-                &[Shape::Box {
-                    from: p(0, 0, 0),
-                    to: p(99, 9, 99),
-                    block: "stone".into(),
-                }],
-            )
-            .unwrap();
-            assert_eq!(plan.commands.len(), 4);
-            assert_eq!(plan.blocks, 100_000);
-            let w = rasterize(e, &plan);
-            assert_eq!(
-                w.block_at(&Dimension::Overworld, p(99, 9, 99)),
-                Some(BlockState::new("stone"))
-            );
-        }
+        let plan = compile(&[Shape::Box {
+            from: p(0, 0, 0),
+            to: p(99, 9, 99),
+            block: "stone".into(),
+        }])
+        .unwrap();
+        assert_eq!(plan.commands.len(), 4);
+        assert_eq!(plan.blocks, 100_000);
+        let w = rasterize(&plan);
+        assert_eq!(
+            w.block_at(&Dimension::Overworld, p(99, 9, 99)),
+            Some(BlockState::new("stone"))
+        );
     }
 
     #[test]
     fn spheres_and_cylinders_rasterize_exactly() {
-        for e in BOTH {
-            for (r, hollow) in [(0, false), (1, false), (3, true), (6, false), (8, true)] {
-                let center = p(10, 70, -5);
-                let s = Shape::Sphere {
-                    center,
-                    radius: r,
-                    block: "stone".into(),
-                    hollow,
-                };
-                assert_matches(e, &s, &mask(sphere_cells(center, r, hollow), "stone"));
-                let base = p(-3, 60, 4);
-                let c = Shape::Cylinder {
-                    base,
-                    radius: r,
-                    height: 5,
-                    block: "glass".into(),
-                    hollow,
-                };
-                assert_matches(e, &c, &mask(cylinder_cells(base, r, 5, hollow), "glass"));
-            }
+        for (r, hollow) in [(0, false), (1, false), (3, true), (6, false), (8, true)] {
+            let center = p(10, 70, -5);
+            let s = Shape::Sphere {
+                center,
+                radius: r,
+                block: "stone".into(),
+                hollow,
+            };
+            assert_matches(&s, &mask(sphere_cells(center, r, hollow), "stone"));
+            let base = p(-3, 60, 4);
+            let c = Shape::Cylinder {
+                base,
+                radius: r,
+                height: 5,
+                block: "glass".into(),
+                hollow,
+            };
+            assert_matches(&c, &mask(cylinder_cells(base, r, 5, hollow), "glass"));
         }
     }
 
     #[test]
     fn solid_cylinder_collapses_to_columns() {
-        let plan = compile(
-            Edition::Java,
-            &[Shape::Cylinder {
-                base: p(0, 0, 0),
-                radius: 10,
-                height: 20,
-                block: "stone".into(),
-                hollow: false,
-            }],
-        )
+        let plan = compile(&[Shape::Cylinder {
+            base: p(0, 0, 0),
+            radius: 10,
+            height: 20,
+            block: "stone".into(),
+            hollow: false,
+        }])
         .unwrap();
         // One box per staircase step; every box spans the full height.
         assert!(plan.commands.len() <= 12, "{}", plan.commands.len());
@@ -1284,15 +1191,12 @@ mod tests {
 
     #[test]
     fn sphere_command_counts_are_small() {
-        let plan = compile(
-            Edition::Java,
-            &[Shape::Sphere {
-                center: p(0, 0, 0),
-                radius: 20,
-                block: "stone".into(),
-                hollow: false,
-            }],
-        )
+        let plan = compile(&[Shape::Sphere {
+            center: p(0, 0, 0),
+            radius: 20,
+            block: "stone".into(),
+            hollow: false,
+        }])
         .unwrap();
         assert!(plan.commands.len() < 400, "{}", plan.commands.len());
     }
@@ -1303,22 +1207,20 @@ mod tests {
         assert_eq!(cells.first(), Some(&p(0, 0, 0)));
         assert_eq!(cells.last(), Some(&p(5, 2, -3)));
         assert_eq!(cells.len(), 6);
-        for e in BOTH {
-            let s = Shape::Line {
-                from: p(0, 64, 0),
-                to: p(9, 64, 0),
-                block: "stone".into(),
-            };
-            let plan = compile(e, std::slice::from_ref(&s)).unwrap();
-            assert_eq!(plan.commands.len(), 1);
-            assert!(plan.commands[0].starts_with("fill 0 64 0 9 64 0 "));
-            let d = Shape::Line {
-                from: p(0, 64, 0),
-                to: p(7, 70, 3),
-                block: "stone".into(),
-            };
-            assert_matches(e, &d, &mask(line_cells(p(0, 64, 0), p(7, 70, 3)), "stone"));
-        }
+        let s = Shape::Line {
+            from: p(0, 64, 0),
+            to: p(9, 64, 0),
+            block: "stone".into(),
+        };
+        let plan = compile(std::slice::from_ref(&s)).unwrap();
+        assert_eq!(plan.commands.len(), 1);
+        assert!(plan.commands[0].starts_with("fill 0 64 0 9 64 0 "));
+        let d = Shape::Line {
+            from: p(0, 64, 0),
+            to: p(7, 70, 3),
+            block: "stone".into(),
+        };
+        assert_matches(&d, &mask(line_cells(p(0, 64, 0), p(7, 70, 3)), "stone"));
     }
 
     #[test]
@@ -1341,24 +1243,22 @@ mod tests {
             pos: p(0, 64, 0),
             block: "gold_block".into(),
         });
-        for e in BOTH {
-            let s = Shape::Blocks {
-                blocks: blocks.clone(),
-            };
-            let plan = compile(e, std::slice::from_ref(&s)).unwrap();
-            assert_eq!(plan.blocks, 13);
-            assert!(plan.commands.len() <= 4, "{:?}", plan.commands);
-            assert!(
-                plan.commands
-                    .iter()
-                    .any(|c| c.starts_with("setblock 10 64 10"))
-            );
-            let mut expect = HashMap::new();
-            for pl in &blocks {
-                expect.insert(pl.pos, BlockState::new(&pl.block));
-            }
-            assert_matches(e, &s, &expect);
+        let s = Shape::Blocks {
+            blocks: blocks.clone(),
+        };
+        let plan = compile(std::slice::from_ref(&s)).unwrap();
+        assert_eq!(plan.blocks, 13);
+        assert!(plan.commands.len() <= 4, "{:?}", plan.commands);
+        assert!(
+            plan.commands
+                .iter()
+                .any(|c| c.starts_with("setblock 10 64 10"))
+        );
+        let mut expect = HashMap::new();
+        for pl in &blocks {
+            expect.insert(pl.pos, BlockState::new(&pl.block));
         }
+        assert_matches(&s, &expect);
     }
 
     #[test]
@@ -1407,15 +1307,12 @@ mod tests {
     #[test]
     fn oversized_shape_rejected() {
         assert!(
-            compile(
-                Edition::Java,
-                &[Shape::Sphere {
-                    center: p(0, 0, 0),
-                    radius: 1000,
-                    block: "stone".into(),
-                    hollow: false
-                }]
-            )
+            compile(&[Shape::Sphere {
+                center: p(0, 0, 0),
+                radius: 1000,
+                block: "stone".into(),
+                hollow: false
+            }])
             .is_err()
         );
     }
