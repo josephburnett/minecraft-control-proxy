@@ -665,7 +665,7 @@ impl Observer {
                 let Some((dim, dt)) = self.current_dimension() else {
                     return Ok(());
                 };
-                chunk::apply_chunk(&self.world, v.blocks(), &dim, &dt, &c)?;
+                chunk::apply_chunk(&self.world, v, &dim, &dt, &c)?;
                 self.push(Event::ChunkLoaded {
                     dimension: dim,
                     cx: c.chunk_x,
