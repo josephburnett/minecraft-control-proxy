@@ -9,14 +9,13 @@ USAGE:
     mcbridge [OPTIONS] [serve]                 Run the proxies and offer MCP on a local socket (default)
     mcbridge [OPTIONS] connect                 Bridge stdin/stdout to a running `serve` (what .mcp.json starts)
     mcbridge [OPTIONS] auth                    Sign in with a Microsoft account (device code) and cache tokens
-    mcbridge [OPTIONS] realms                  List the Realms the account can join (signs in if needed)
     mcbridge [OPTIONS] ping <host[:port]>      Query a server's status
 
 OPTIONS:
     -c, --config <PATH>      Config file (default: mcbridge.json)
         --log-level <LEVEL>  off, error, warn, info, debug or trace (default: info)
         --insecure-listen    Allow non-loopback listeners without allow_identities
-        --account <NAME>     Named sign-in for auth/realms (the \"account\" of a proxy entry)
+        --account <NAME>     Named sign-in for auth (the \"account\" of a proxy entry)
     -h, --help               Show this help
     -V, --version            Show the version
 
@@ -31,7 +30,6 @@ pub enum Command {
     Serve,
     Connect,
     Auth,
-    Realms,
     Ping(String),
     Help,
     Version,
@@ -45,7 +43,7 @@ pub struct Args {
     pub config_explicit: bool,
     pub log_level: log::LevelFilter,
     pub insecure_listen: bool,
-    /// Named sign-in for `auth` and `realms`.
+    /// Named sign-in for `auth`.
     pub account: Option<String>,
 }
 
@@ -97,7 +95,6 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
             None | Some("serve") => Command::Serve,
             Some("connect") => Command::Connect,
             Some("auth") => Command::Auth,
-            Some("realms") => Command::Realms,
             Some("ping") => Command::Ping(pos.next().ok_or("ping: missing address")?),
             Some("help") => Command::Help,
             Some(other) => return Err(format!("unknown command {other:?}")),
@@ -157,7 +154,6 @@ mod tests {
     #[test]
     fn subcommands() {
         assert_eq!(p("auth").unwrap().command, Command::Auth);
-        assert_eq!(p("realms").unwrap().command, Command::Realms);
         assert_eq!(
             p("ping play.example.net:25565").unwrap().command,
             Command::Ping("play.example.net:25565".into())

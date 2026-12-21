@@ -1,7 +1,7 @@
 //! mcbridge binary.
 //!
 //! Subcommands: `serve` (default; MCP on a local socket), `connect` (stdio relay to it), `auth`,
-//! `realms`, `ping <address>`. Logging goes to the file named in the config, never to stdout.
+//! `ping <address>`. Logging goes to the file named in the config, never to stdout.
 
 mod cli;
 mod config;
@@ -38,7 +38,7 @@ fn run(argv: impl IntoIterator<Item = String>) -> i32 {
         }
         Command::Serve => serve_main(&args),
         Command::Connect => connect_main(&args),
-        Command::Auth | Command::Realms | Command::Ping(_) => tool_main(&args),
+        Command::Auth | Command::Ping(_) => tool_main(&args),
     }
 }
 
@@ -133,7 +133,6 @@ fn tool_main(args: &Args) -> i32 {
     let result = rt.block_on(async {
         match &args.command {
             Command::Auth => auth_cmd(&config, args.account.as_deref()).await,
-            Command::Realms => realms_cmd(&config, args.account.as_deref()).await,
             Command::Ping(address) => ping_cmd(address).await,
             _ => Ok(()),
         }
@@ -170,24 +169,6 @@ async fn auth_cmd(config: &Config, account: Option<&str>) -> Result<(), String> 
     let p = a.profile();
     println!("Signed in as {} (uuid {})", p.name, p.id);
     log::info!("sign-in completed (account {account:?})");
-    Ok(())
-}
-
-async fn realms_cmd(config: &Config, account: Option<&str>) -> Result<(), String> {
-    let realms = sign_in(config, account)
-        .await?
-        .realms_list()
-        .await
-        .map_err(|e| format!("listing Realms failed: {e}"))?;
-    if realms.is_empty() {
-        println!("No Realms are visible to this account.");
-        return Ok(());
-    }
-    println!("{:<12} {:<14} {:<32} OWNER", "ID", "STATE", "NAME");
-    for r in realms {
-        println!("{:<12} {:<14} {:<32} {}", r.id, r.state, r.name, r.owner);
-    }
-    println!("\nUse the ID in a proxy entry: \"upstream\": {{\"realm_id\": <ID>}}");
     Ok(())
 }
 
@@ -236,7 +217,7 @@ mod tests {
         assert_eq!(run(argv("--version")), 0);
         assert_eq!(run(argv("bogus")), 2);
         assert_eq!(run(argv("--config /nonexistent/mcbridge.json serve")), 1);
-        assert_eq!(run(argv("--config /nonexistent/mcbridge.json realms")), 1);
+        assert_eq!(run(argv("--config /nonexistent/mcbridge.json auth")), 1);
     }
 
     #[test]
