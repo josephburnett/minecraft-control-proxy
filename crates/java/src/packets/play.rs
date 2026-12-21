@@ -2433,6 +2433,163 @@ mod tests {
         assert_eq!(prefix.failed_slot, Some((5, 1)));
     }
 
+    /// The seven packets of `tests/items/viaversion_779.txt` (26.4.1 client, Paper 26.3 with
+    /// ViaVersion), each as (name, bytes).
+    fn viaversion_779_packets() -> Vec<(&'static str, Vec<u8>)> {
+        include_str!("../../tests/items/viaversion_779.txt")
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .map(|l| {
+                let (name, h) = l.split_once(' ').unwrap();
+                (name, hex(h))
+            })
+            .collect()
+    }
+
+    /// (index, item, count, enchantments as (registry id, level)) of the non-empty slots.
+    type SlotSummary = (usize, &'static str, i32, Vec<(i32, i32)>);
+
+    fn summarize(
+        v: &'static crate::version::Version,
+        slots: &[Option<ItemStack>],
+    ) -> Vec<SlotSummary> {
+        slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                let s = s.as_ref()?;
+                let ench = s
+                    .components
+                    .get(v, "minecraft:enchantments")
+                    .map(|d| {
+                        let mut r = Reader::new(d);
+                        let n = r.varint().unwrap();
+                        let e = (0..n)
+                            .map(|_| (r.varint().unwrap(), r.varint().unwrap()))
+                            .collect();
+                        r.finish().unwrap();
+                        e
+                    })
+                    .unwrap_or_default();
+                Some((i, s.item_name(v).unwrap(), s.count, ench))
+            })
+            .collect()
+    }
+
+    /// Items translated by ViaVersion for a 26.4.1 client carry `tooltip_display` (with 779's
+    /// `split_lines` field), `enchantments` and ViaVersion's `custom_data`. Every packet decodes
+    /// to the end.
+    #[test]
+    fn viaversion_items_779() {
+        let v = crate::version::by_protocol(779).unwrap();
+        let cid = |n: &str| v.data_components().id(n).unwrap() as i32;
+        let mut decoded = Vec::new();
+        for (name, p) in viaversion_779_packets() {
+            let mut r = Reader::with_version(&p, v);
+            let wire = r.varint().unwrap();
+            let got = match name {
+                "container_set_content" => {
+                    assert_eq!(v.internal_id(cb::SPACE, wire), ContainerSetContent::ID);
+                    let c = ContainerSetContent::decode_body(&mut r)
+                        .unwrap_or_else(|e| panic!("{name}: {e}"));
+                    assert_eq!(c.slots.len(), 63);
+                    assert_eq!(c.carried, None);
+                    (c.window_id, summarize(v, &c.slots))
+                }
+                "container_set_slot" => {
+                    assert_eq!(v.internal_id(cb::SPACE, wire), ContainerSetSlot::ID);
+                    let c = ContainerSetSlot::decode_body(&mut r)
+                        .unwrap_or_else(|e| panic!("{name}: {e}"));
+                    let mut s = summarize(v, std::slice::from_ref(&c.item));
+                    s[0].0 = c.slot as usize;
+                    (c.window_id, s)
+                }
+                "set_player_inventory" => {
+                    assert_eq!(v.internal_id(cb::SPACE, wire), cb::SET_PLAYER_INVENTORY);
+                    let index = r.varint().unwrap() as usize;
+                    let item =
+                        ItemStack::read_slot(&mut r).unwrap_or_else(|e| panic!("{name}: {e}"));
+                    let mut s = summarize(v, std::slice::from_ref(&item));
+                    s[0].0 = index;
+                    (-1, s)
+                }
+                _ => unreachable!("{name}"),
+            };
+            r.finish().unwrap_or_else(|e| panic!("{name}: {e}"));
+            decoded.push(got);
+        }
+        let text: String = decoded
+            .iter()
+            .map(|(window, slots)| {
+                let slots: Vec<String> = slots
+                    .iter()
+                    .map(|(i, item, n, e)| {
+                        let item = item.strip_prefix("minecraft:").unwrap();
+                        let e: Vec<String> = e.iter().map(|(id, l)| format!("{id}:{l}")).collect();
+                        format!(
+                            "{i} {item} {n}{}",
+                            if e.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" [{}]", e.join(" "))
+                            }
+                        )
+                    })
+                    .collect();
+                format!("window {window}: {}\n", slots.join(", "))
+            })
+            .collect();
+        // Enchantment ids are the server's registry ids: with the vanilla registry 33 is
+        // sharpness, 18 looting, 23 mending and 40 unbreaking, as in the command that made the
+        // sword. Window -1 is set_player_inventory (inventory index 1).
+        let armor = "[28:4 23:1 40:3]";
+        let sword = "diamond_sword 1 [33:5 23:1 18:3 40:3]";
+        let common = "10 iron_helmet 1, 11 iron_chestplate 1, 12 iron_leggings 1, 13 iron_boots 1, \
+                      14 iron_sword 1, 15 totem_of_undying 1";
+        let food = "59 cooked_beef 64, 60 golden_carrot 64, 61 bread 64, 62 golden_apple 8";
+        let expected = format!(
+            "window 2: 0 diamond_helmet 1 {armor}, 1 diamond_chestplate 1 {armor}, \
+             2 diamond_leggings 1 {armor}, 3 diamond_boots 1 [9:4 28:4 23:1 40:3], 4 {sword}, \
+             5 bow 1 [26:5 16:1 40:3], 6 arrow 64, 7 shield 1 [40:3], \
+             8 diamond_axe 1 [33:5 8:5 40:3], 9 trident 1 [15:5 19:3 40:3], {common}, {food}\n\
+             window 0: 8 diamond_boots 1 [9:4 28:4 23:1 40:3]\n\
+             window 0: 7 diamond_leggings 1 {armor}\n\
+             window 0: 6 diamond_chestplate 1 {armor}\n\
+             window 3: 7 shield 1 [40:3], {common}, 50 trident 1 [15:5 19:3 40:3], \
+             51 diamond_axe 1 [33:5 8:5 40:3], 52 arrow 64, 53 bow 1 [26:5 16:1 40:3], 54 {sword}, \
+             {food}\n\
+             window -1: 1 shield 1 [40:3]\n\
+             window 4: {common}, 50 trident 1 [15:5 19:3 40:3], 51 diamond_axe 1 [33:5 8:5 40:3], \
+             52 arrow 64, 53 bow 1 [26:5 16:1 40:3], 54 {sword}, 55 shield 1 [40:3], {food}\n"
+        );
+        assert_eq!(text, expected);
+        // What 26.3's layout misread: every item here has tooltip_display (split_lines,
+        // hide_tooltip, hidden types) = (false, false, []), then enchantments (13).
+        let (_, p) = &viaversion_779_packets()[5];
+        assert_eq!(
+            &p[7..12],
+            &[cid("minecraft:tooltip_display") as u8, 0, 0, 0, 13]
+        );
+        // 26.3 reads the same component with two fields.
+        let old = crate::version::oldest();
+        let id = old
+            .data_components()
+            .id("minecraft:tooltip_display")
+            .unwrap() as i32;
+        let mut w = Writer::new();
+        w.varint(1)
+            .varint(1)
+            .length(1)
+            .length(0)
+            .varint(id)
+            .bool(true)
+            .length(1)
+            .varint(3);
+        let mut r = Reader::with_version(&w.buf, old);
+        assert!(ItemStack::read_slot(&mut r).unwrap().is_some());
+        r.finish().unwrap();
+    }
+
     #[test]
     fn player_position_apply() {
         let p = PlayerPosition {

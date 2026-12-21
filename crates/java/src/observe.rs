@@ -1787,6 +1787,41 @@ mod tests {
         assert_eq!(t.snap.get().held_slot, Some(2));
     }
 
+    /// The packets that failed in a 26.4.1 session through ViaVersion (enchanted items with
+    /// `tooltip_display`) now decode: no errors, and the armor and shield land in the inventory.
+    #[test]
+    fn viaversion_items_779() {
+        let v = crate::version::by_protocol(779).unwrap();
+        let t = logged_in();
+        let packets = include_str!("../tests/items/viaversion_779.txt");
+        for line in packets.lines().filter(|l| !l.starts_with('#')) {
+            let (_, h) = line.split_once(' ').unwrap();
+            let p: Vec<u8> = (0..h.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+                .collect();
+            t.obs.observe(v, Dir::Clientbound, Phase::Play, &p);
+        }
+        assert_eq!(t.obs.decode_errors(), 0);
+        assert!(t.snap.get().undecoded.is_empty());
+        let inv: Vec<(u32, String, u32)> = t
+            .snap
+            .get()
+            .inventory
+            .into_iter()
+            .map(|i| (i.slot, i.item, i.count))
+            .collect();
+        assert_eq!(
+            inv,
+            vec![
+                (6, "minecraft:diamond_chestplate".into(), 1),
+                (7, "minecraft:diamond_leggings".into(), 1),
+                (8, "minecraft:diamond_boots".into(), 1),
+                (37, "minecraft:shield".into(), 1),
+            ]
+        );
+    }
+
     fn chunk_data(bottom: &str) -> Vec<u8> {
         let stone = crate::version::oldest()
             .blocks()
