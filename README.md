@@ -75,7 +75,7 @@ Diagnostics: `mcbridge ping bedrock <host:port>`, `mcbridge ping java <host[:por
 only when several proxies run.
 
 **Structures** (Java) are Sponge Schematic files (`.schem`, the format WorldEdit and most schematic sites
-use) in `structures/` beside the config (`structures_dir` to move it; the directory is gitignored).
+use) in `structures/` beside the config (`structures_dir` to move it).
 `structure_save` copies a box of loaded blocks into one, `structure_paste` puts one back anywhere, rotated
 or mirrored, and `structure_list` shows what is there. A `.schem` downloaded from the web works once it is
 copied into the directory. Saving a site before building on it gives an undo: paste it back with
