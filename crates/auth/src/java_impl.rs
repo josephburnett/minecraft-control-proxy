@@ -1,5 +1,5 @@
-//! Java account: Live -> XBL user token -> XSTS (`rp://api.minecraftservices.com/`) ->
-//! `login_with_xbox` -> profile; session server `join`/`hasJoined`; Java Realms.
+//! Minecraft account: Live -> XBL user token -> XSTS (`rp://api.minecraftservices.com/`) ->
+//! `login_with_xbox` -> profile; session server `join`/`hasJoined`; Realms.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -7,7 +7,6 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::bedrock_impl::parse_realm_list;
 use crate::live::{self, LiveToken};
 use crate::util::{now_unix, read_cache, write_cache};
 use crate::{CacheDir, Config, Error, Prompt, RealmInfo, Upstream, status_error, xbox};
@@ -64,7 +63,7 @@ impl std::fmt::Debug for Account {
 /// Live access token -> Minecraft access token and profile.
 async fn minecraft_login(cfg: &Config, live_access: &str) -> Result<MinecraftToken, Error> {
     let user = xbox::user_token(cfg, live_access).await?;
-    let xsts = xbox::xsts_user_only(cfg, MINECRAFT_SERVICES_RP, &user).await?;
+    let xsts = xbox::xsts(cfg, MINECRAFT_SERVICES_RP, &user).await?;
     let base = cfg.minecraft_services_base.trim_end_matches('/');
     let resp = cfg
         .http
@@ -119,7 +118,7 @@ impl Account {
         prompt: Option<Prompt>,
         cfg: Config,
     ) -> Result<Account, Error> {
-        let cache_path = cache.file("java");
+        let cache_path = cache.file();
         let cached: Option<CacheFile> = read_cache(&cache_path)?;
         let cached = cached.filter(|c| c.live.client_id == cfg.java_client_id);
         let file = match cached {
@@ -143,7 +142,7 @@ impl Account {
             }
         };
         let mc = file.minecraft.clone().expect("set above");
-        log::info!("java: signed in as {} ({})", mc.profile.name, mc.profile.id);
+        log::info!("signed in as {} ({})", mc.profile.name, mc.profile.id);
         Ok(Account {
             cfg,
             cache_path,
@@ -175,7 +174,7 @@ impl Account {
         let mc = minecraft_login(&self.cfg, &st.live.access_token).await?;
         st.minecraft = Some(mc.clone());
         if let Err(e) = write_cache(&self.cache_path, &*st) {
-            log::warn!("could not persist refreshed java token: {e}");
+            log::warn!("could not persist refreshed Minecraft token: {e}");
         }
         Ok(mc.access_token)
     }
@@ -219,7 +218,7 @@ impl Account {
             .await?)
     }
 
-    /// Join a Java Realm (`GET /worlds/v1/<id>/join/pc`), retrying while it starts (503).
+    /// Join a Realm (`GET /worlds/v1/<id>/join/pc`), retrying while it starts (503).
     pub async fn realm_address(&self, realm_id: i64) -> Result<Upstream, Error> {
         let deadline = tokio::time::Instant::now() + self.cfg.realm_join_deadline;
         loop {
@@ -242,7 +241,7 @@ impl Account {
                             "Realm {realm_id} did not start in time"
                         )));
                     }
-                    log::info!("java realm {realm_id} is starting; retrying in {wait:?}");
+                    log::info!("Realm {realm_id} is starting; retrying in {wait:?}");
                     tokio::time::sleep(wait).await;
                 }
                 403 => {
@@ -252,7 +251,7 @@ impl Account {
                     )));
                 }
                 404 => return Err(Error::Protocol(format!("Realm {realm_id} not found"))),
-                _ => return Err(status_error("join Java Realm", &resp)),
+                _ => return Err(status_error("join Realm", &resp)),
             }
         }
     }
@@ -261,10 +260,28 @@ impl Account {
     pub async fn realms_list(&self) -> Result<Vec<RealmInfo>, Error> {
         let resp = self.realms_get("/worlds").await?;
         if !resp.is_success() {
-            return Err(status_error("list Java Realms", &resp));
+            return Err(status_error("list Realms", &resp));
         }
         Ok(parse_realm_list(&resp.json()?))
     }
+}
+
+fn parse_realm_list(v: &Value) -> Vec<RealmInfo> {
+    v["servers"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|r| {
+                    Some(RealmInfo {
+                        id: r["id"].as_i64()?,
+                        name: r["name"].as_str().unwrap_or_default().to_string(),
+                        owner: r["owner"].as_str().unwrap_or_default().to_string(),
+                        state: r["state"].as_str().unwrap_or_default().to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Session server `hasJoined` used by the proxy's listener when `online_mode` is set.

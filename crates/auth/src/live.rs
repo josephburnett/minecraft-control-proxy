@@ -1,6 +1,6 @@
 //! Microsoft Live (login.live.com) device-code OAuth and refresh.
 //!
-//! Ported from gophertunnel `minecraft/auth/live.go` and go-xsapi `xal/sisu/oauth2.go`: the
+//! Ported from gophertunnel `minecraft/auth/live.go` and go-xsapi `xal/sisu/oauth2.go` (MIT): the
 //! device authorization goes to `oauth20_connect.srf` with `response_type=device_code`, tokens
 //! come from `oauth20_token.srf`, client credentials are sent in the form body, and the only
 //! scope is `service::user.auth.xboxlive.com::MBI_SSL`.
@@ -12,16 +12,13 @@ use serde::{Deserialize, Serialize};
 use crate::util::now_unix;
 use crate::{Config, Error, Prompt};
 
-/// Minecraft for Android (gophertunnel `auth.AndroidConfig.ClientID`).
-pub const BEDROCK_CLIENT_ID: &str = "0000000048183522";
-/// Client id used for the Java edition sign-in: the Minecraft Java launcher's Live client.
-/// `login_with_xbox` only accepts tokens from client ids registered for Java; the Android
-/// Bedrock client is refused with 403 "Invalid app registration". Override with
-/// [`Config::java_client_id`] if needed.
+/// Client id of the sign-in: the Minecraft Java launcher's Live client. `login_with_xbox` only
+/// accepts tokens from client ids registered for Java (others are refused with 403 "Invalid app
+/// registration"). Override with [`Config::java_client_id`] if needed.
 pub const JAVA_CLIENT_ID: &str = "00000000402b5328";
 /// The one scope Xbox Live accepts for user authentication.
 pub const SCOPE: &str = "service::user.auth.xboxlive.com::MBI_SSL";
-/// User-Agent of XAL on Android (gophertunnel `auth.AndroidConfig.UserAgent`).
+/// User-Agent sent with token refreshes (XAL on Android, as gophertunnel sends it).
 pub const XAL_USER_AGENT: &str = "XAL Android 2025.04.20250326.000";
 
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
@@ -228,7 +225,7 @@ pub(crate) fn interaction_required(why: &str) -> Error {
     Error::InteractionRequired {
         verification_uri: String::new(),
         user_code: String::new(),
-        message: format!("Microsoft sign-in required: {why}; run `mcbridge auth <edition>`"),
+        message: format!("Microsoft sign-in required: {why}; run `mcbridge auth`"),
     }
 }
 
