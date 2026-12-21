@@ -2,7 +2,7 @@
 //! JSON helpers.
 //!
 //! One connection per request (`Connection: close`), no pooling, no compression. That is all the
-//! handful of sign-in and Realms calls (and `gendata`'s downloads) need.
+//! handful of sign-in and session server calls (and `gendata`'s downloads) need.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

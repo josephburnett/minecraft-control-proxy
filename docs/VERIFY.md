@@ -1,7 +1,7 @@
 # Manual verification
 
-Everything that needs a real game client or a real Realm has to be checked by hand. Automated tests cover
-codecs, the handshake against offline servers, and the relay with our own client implementation.
+Everything that needs a real game client has to be checked by hand. Automated tests cover codecs, the
+handshake against offline servers, and the relay with our own client implementation.
 
 Prerequisites: `cargo build --release`, `mcbridge.json` configured, `target/release/mcbridge auth`
 completed, log level `debug` for the first run (`--log-level debug`).
@@ -56,17 +56,12 @@ Two people playing at the same time need two proxy entries with two `account` na
 
 ## 5. Failure handling
 
-- [ ] Stop the upstream (close the Realm / stop the test server). The client is disconnected with a
-      message; `status` goes to `disconnected`; the listener stays up and the next join works when the
-      upstream is back.
+- [ ] Stop the upstream server. The client is disconnected with a message; `status` goes to
+      `disconnected`; the listener stays up and the next join works when the upstream is back.
 - [ ] Kill `mcbridge` while connected; the client shows a normal disconnect.
 - [ ] Wrong account in `allow_identities`: the client is refused before login completes and the log says why.
 
-## 6. Realms
-
-- [ ] A Realm by id (from `mcbridge realms`) resolves and connects.
-
-## 7. Login and protocol
+## 6. Login and protocol
 
 Automated tests cover login, relay, commands and observation against offline test servers of both bundled
 releases with our own client, and the login as the real account against an online-mode 26.4.1 server
@@ -87,9 +82,9 @@ releases with our own client, and the login as the real account against an onlin
       session server; a second account that is not in `allow_identities` is refused with "... is not allowed
       to use this proxy" before the world loads.
 - [ ] The proxy logs in upstream as the account from `mcbridge auth`. Join with that same account and
-      check chat on a server with `enforce-secure-profile=true` (any Realm): your typed chat shows as signed
-      (no grey "not secure" marker) and you are not kicked. Joining with a different account than the proxy's
-      is expected to break signed chat; note what happens.
+      check chat on a server with `enforce-secure-profile=true` (the vanilla default): your typed chat
+      shows as signed (no grey "not secure" marker) and you are not kicked. Joining with a different account
+      than the proxy's is expected to break signed chat; note what happens.
 - [ ] F3 / the server list ping through the proxy shows the upstream's MOTD, player count and version; the
       latency figure is the client-to-proxy hop (the proxy answers the ping itself).
 - [ ] Commands typed in the game still work, including ones with signed arguments (`/msg`, `/me`, `/say`).

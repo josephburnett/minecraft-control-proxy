@@ -1,6 +1,6 @@
 # mcbridge-auth
 
-Microsoft / Xbox Live sign-in, the Minecraft session token, the session server and the Realms API.
+Microsoft / Xbox Live sign-in, the Minecraft session token and the session server.
 Everything is hand-rolled on top of `mcbridge-http`. The Live device-code flow was ported from
 gophertunnel v1.63.0 and go-xsapi v2.0.3 (both MIT).
 
@@ -52,12 +52,6 @@ Unix seconds. The Minecraft token (24 h) is kept because `login_with_xbox` is ra
    - Expected response: 204.
 6. **hasJoined.** `GET https://sessionserver.mojang.com/session/minecraft/hasJoined?username=..&serverId=..`
    - 200 returns the profile. 204 means not joined.
-7. **Realms.** Base URL `https://pc.realms.minecraft.net`.
-   - Header: `Cookie: sid=token:<access>:<uuid>; user=<name>; version=26.3`.
-   - `GET /worlds` lists Realms.
-   - `GET /worlds/v1/<id>/join/pc` returns `{"address":"host:port",...}`. 503 means the Realm is
-     starting: retry after `Retry-After` (default 3 s), up to `realm_join_deadline` (180 s).
-     403 means not a member, 404 not found.
 
 ## Tests
 

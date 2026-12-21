@@ -1,7 +1,7 @@
 # mcbridge design
 
 A Minecraft proxy that is also an MCP server. A player connects their normal game client to the proxy; the
-proxy connects to the real server (a Realm or any server by address). Claude talks to
+proxy connects to the real server by address. Claude talks to
 the proxy over MCP and can observe everything that flows through it and act as the player.
 
 Hard requirements, in priority order:
@@ -26,8 +26,7 @@ crates/
                           build compiler, structures
   mcp/                    JSON-RPC 2.0 + MCP over stdio (hand-rolled)
   http/                   HTTP/1.1 client over rustls, URL parsing, JSON helpers (hand-rolled)
-  auth/                   Microsoft Live / Xbox Live / XSTS, minecraftservices, session server, Realms API,
-                          token cache
+  auth/                   Microsoft Live / Xbox Live / XSTS, minecraftservices, session server, token cache
   java/                   Java protocol: framing, compression, encryption, login, relay, decoders, Backend
   mcbridge/               binary: config, CLI, wiring, logging
   gendata/                regenerates the bundled block/registry/packet-id/translation data (Rust, no scripts)
@@ -53,7 +52,7 @@ sessions.
                                  java::Proxy
                          listener (TCP)   dialer (TCP)
                                ^                |
-                          game client     server / Realm
+                          game client     server
 ```
 
 ## Relay model
@@ -275,8 +274,6 @@ command texts, a command block whose output goes to this player) inside a window
 - Microsoft Live device-code flow with the Java launcher's client id, token cache as JSON under `.auth/`
   (gitignored, mode 0600), silent refresh. Reference: gophertunnel `minecraft/auth`, go-xsapi.
 - Xbox Live user token and XSTS for `rp://api.minecraftservices.com/`, then `login_with_xbox`.
-- Realms: `pc.realms.minecraft.net` (`sid` cookie `token:<access>:<uuid>`, `GET /worlds/v1/<id>/join/pc`),
-  retrying on 503 while a Realm starts.
 - Endpoints, headers and bodies in detail: `crates/auth/README.md`.
 
 ## Configuration
@@ -293,10 +290,10 @@ command texts, a command block whose output goes to this player) inside a window
 }
 ```
 
-`upstream` is `{"address": "host[:port]"}` (SRV records are followed) or `{"realm_id": <id>}` (ids from
-`mcbridge realms`). `listen` defaults to `127.0.0.1:25565`. A listener on a non-loopback address must set
-`online_mode: true` and `allow_identities` (profile UUIDs) so only the configured accounts can use the
-proxy's upstream identity; `--insecure-listen` overrides that.
+`upstream` is `{"address": "host[:port]"}` (port 25565 by default; SRV records are followed). `listen`
+defaults to `127.0.0.1:25565`. A listener on a non-loopback address must set `online_mode: true` and
+`allow_identities` (profile UUIDs) so only the configured accounts can use the proxy's upstream identity;
+`--insecure-listen` overrides that.
 
 Additional per-proxy fields: `account` (a named sign-in; its tokens live in `<auth_dir>/<account>/`, so
 two people playing at once use two proxies with two accounts), `offline` (offline login for offline-mode
@@ -306,8 +303,7 @@ proxy entry; it is accepted and ignored. Top level: `auth_dir` (default `.auth`)
 resolved against the config file's directory.
 
 Subcommands: `serve` (default, proxies plus MCP on the socket), `connect` (stdio relay to a running
-`serve`), `auth [--account NAME]` (interactive device-code login), `realms [--account NAME]` (list
-reachable Realms), `ping <host[:port]>` (status query).
+`serve`), `auth [--account NAME]` (interactive device-code login), `ping <host[:port]>` (status query).
 
 ## Dependency policy
 
@@ -325,7 +321,7 @@ section.
 - Live tests (`live_*` in `crates/java`, `#[ignore]`d, run with `MCBRIDGE_JAVA=127.0.0.1:25570`) run
   against the offline-mode server from `test/compose.yml` (`itzg/minecraft-server:java25` on 25570). They
   exercise the dialer directly, and the listener by chaining our own dialer -> proxy -> server.
-- Real clients and real Realms can only be verified by Joe. `docs/VERIFY.md` is the checklist.
+- Real clients can only be verified by Joe. `docs/VERIFY.md` is the checklist.
 - `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` must pass.
 
 ## Reference material
@@ -333,4 +329,3 @@ section.
 - gophertunnel v1.63.0 and go-xsapi (MIT), for the Microsoft Live sign-in: in the Go module cache under
   `~/go/pkg/mod/github.com/`. Read for behaviour; port, do not paste. Credit in README.
 - Java protocol: https://minecraft.wiki/w/Java_Edition_protocol and sub-pages (wiki.vg merged there).
-- Realms API: https://minecraft.wiki/w/Realms_API.

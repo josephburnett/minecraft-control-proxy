@@ -4,8 +4,7 @@ A Minecraft: Java Edition proxy that is also an MCP server. You play normally th
 the same packet stream and acts as you: runs command sequences, builds large structures with the fewest
 `/fill` commands, saves and pastes structures, teleports, and reads the world from the chunks the server sends.
 
-- Any server by address, or a Realm by id, with optional session-server verification of the connecting
-  player.
+- Any server by address, with optional session-server verification of the connecting player.
 - Rust, with the protocol, MCP and HTTP hand-rolled.
 
 Design: [docs/DESIGN.md](docs/DESIGN.md). Manual checks that need real clients: [docs/VERIFY.md](docs/VERIFY.md).
@@ -29,17 +28,16 @@ cargo build --release
 ## Set up
 
 1. Copy `mcbridge.example.json` to `mcbridge.json` and edit it. Each proxy has a name, a listen address
-   and an upstream (`address`, or `realm_id` for a Realm). Add `"account": "<name>"` to a proxy to give it
-   its own sign-in (two people playing at once need two proxies and two accounts). A listener on another
-   address than loopback needs `online_mode: true` and `allow_identities` with the UUIDs allowed to use it.
+   and an upstream `address`. Add `"account": "<name>"` to a proxy to give it its own sign-in (two people
+   playing at once need two proxies and two accounts). A listener on another address than loopback needs
+   `online_mode: true` and `allow_identities` with the UUIDs allowed to use it.
 2. Sign in once (and once per named account). The command prints a URL and a code:
    ```
    target/release/mcbridge auth
    target/release/mcbridge auth --account kid
    ```
    Tokens are cached under `.auth/` (mode 0600, gitignored). `make run` does the first of these for you.
-3. `target/release/mcbridge realms` lists the Realms the account can see, with the ids `realm_id` takes.
-4. Start the proxy with `make run` (it builds, signs in if needed and runs `mcbridge serve` in the
+3. Start the proxy with `make run` (it builds, signs in if needed and runs `mcbridge serve` in the
    foreground). It keeps running on its own; Claude Code sessions attach to it and detach without
    disturbing the game. `.mcp.json` is already set up for that: it starts `mcbridge connect`, a relay
    between Claude Code and the running proxy's MCP socket (`mcbridge.sock`). Start Claude Code in this
