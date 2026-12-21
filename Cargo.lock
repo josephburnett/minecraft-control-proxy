@@ -394,7 +394,6 @@ name = "mcbridge-core"
 version = "0.1.0"
 dependencies = [
  "flate2",
- "log",
  "serde",
  "serde_json",
  "tokio",
