@@ -27,6 +27,8 @@ pub struct ToolSpec {
 pub const MAX_REGION_VOLUME: i64 = 65536;
 /// Largest `find` radius.
 pub const MAX_FIND_RADIUS: i32 = 64;
+/// Largest side of a `heightmap` rectangle.
+pub const MAX_HEIGHTMAP_SIDE: i64 = 128;
 /// Positions sampled by `build` with `verify`.
 pub const VERIFY_SAMPLES: usize = 200;
 /// Pause before verification so block updates triggered by the last commands arrive.
@@ -217,9 +219,10 @@ enum BlocksQuery {
     Region,
     Find,
     Surface,
+    Heightmap,
 }
 
-/// A corner whose `y` may be left out where a query needs none.
+/// A corner whose `y` is optional (heightmap rectangles have none).
 #[derive(Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields)]
 struct Corner {
@@ -255,6 +258,8 @@ struct BlocksArgs {
     x: Option<i32>,
     #[serde(default)]
     z: Option<i32>,
+    #[serde(default)]
+    ground: bool,
 }
 
 fn default_tp_wait() -> u64 {
@@ -511,19 +516,20 @@ fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "blocks",
-            "Query the world model built from chunks the client has loaded. query=at: block at pos. region: run-length encoded blocks between from and to (at most 65536 blocks; runs go along x, then z, then y; unloaded blocks show as minecraft:unknown). find: blocks whose name contains `name` within `radius` (cube, max 64, default 16) of center (default: the player), nearest first, up to `max` (default 50). surface: highest non-air block at x, z. Dimension defaults to the player's.",
+            "Query the world model built from chunks the client has loaded. query=at: block at pos. region: run-length encoded blocks between from and to (at most 65536 blocks; runs go along x, then z, then y; unloaded blocks show as minecraft:unknown). find: blocks whose name contains `name` within `radius` (cube, max 64, default 16) of center (default: the player), nearest first, up to `max` (default 50). surface: highest non-air block at x, z. heightmap: the height of every column in the rectangle from-to (x and z, at most 128 by 128) as one row of numbers per z, with min and max; ground=true skips leaves, logs, plants and other non-ground blocks so the numbers are the terrain. Dimension defaults to the player's.",
             object(
                 props(json!({
-                    "query": {"type": "string", "enum": ["at", "region", "find", "surface"], "description": "Which query to run."},
+                    "query": {"type": "string", "enum": ["at", "region", "find", "surface", "heightmap"], "description": "Which query to run."},
                     "pos": pos_schema("at: block position."),
-                    "from": corner_schema("region: first corner."),
-                    "to": corner_schema("region: opposite corner."),
+                    "from": corner_schema("region: first corner. heightmap: first corner (y ignored)."),
+                    "to": corner_schema("region: opposite corner. heightmap: opposite corner (y ignored)."),
                     "name": {"type": "string", "description": "find: substring of the block name, e.g. \"diamond_ore\" or \"log\"."},
                     "center": pos_schema("find: search center; defaults to the player's position."),
                     "radius": {"type": "integer", "minimum": 0, "maximum": MAX_FIND_RADIUS, "description": "find: search radius (cube). Default 16."},
                     "max": {"type": "integer", "minimum": 1, "description": "find: maximum results. Default 50."},
                     "x": {"type": "integer", "description": "surface: column x."},
                     "z": {"type": "integer", "description": "surface: column z."},
+                    "ground": {"type": "boolean", "description": "heightmap: skip leaves, logs, plants, vines, snow layers and other blocks that are not ground. Default false."},
                     "dimension": {"type": "string", "description": "overworld, nether, end or a custom id. Defaults to the player's current dimension."}
                 })),
                 &["query"],
@@ -590,6 +596,92 @@ fn specs() -> Vec<ToolSpec> {
 }
 
 // ---- tools ------------------------------------------------------------------------------------
+
+/// Blocks a `ground` heightmap looks through: trees, plants and things standing on the ground.
+fn not_ground(b: &BlockState) -> bool {
+    let n = b.name.strip_prefix("minecraft:").unwrap_or(&b.name);
+    n.ends_with("_leaves")
+        || n.ends_with("_log")
+        || n.ends_with("_wood")
+        || n.ends_with("_stem")
+        || n.ends_with("_hyphae")
+        || n.ends_with("mushroom_block")
+        || matches!(n, "mangrove_roots" | "bamboo" | "bee_nest" | "cobweb")
+        || matches!(
+            structures::phase(b),
+            structures::Phase::Attached | structures::Phase::Pair
+        )
+}
+
+/// The `heightmap` query: one row of heights per z.
+fn heightmap(
+    world: &crate::World,
+    dim: &Dimension,
+    from: Corner,
+    to: Corner,
+    ground: bool,
+) -> Result<Value, Error> {
+    let (x0, x1) = (from.x.min(to.x), from.x.max(to.x));
+    let (z0, z1) = (from.z.min(to.z), from.z.max(to.z));
+    let (w, l) = (x1 as i64 - x0 as i64 + 1, z1 as i64 - z0 as i64 + 1);
+    if w > MAX_HEIGHTMAP_SIDE || l > MAX_HEIGHTMAP_SIDE {
+        return Err(Error::Invalid(format!(
+            "heightmap is {w} by {l} columns; the limit is {MAX_HEIGHTMAP_SIDE} by {MAX_HEIGHTMAP_SIDE}"
+        )));
+    }
+    let skip = |b: &BlockState| ground && not_ground(b);
+    let (mut min, mut max): (Option<i32>, Option<i32>) = (None, None);
+    let (mut unloaded, mut empty, mut water, mut lava) = (0usize, 0usize, 0usize, 0usize);
+    let mut rows = Vec::with_capacity(l as usize);
+    for z in z0..=z1 {
+        let mut row: Vec<String> = Vec::with_capacity(w as usize);
+        for x in x0..=x1 {
+            row.push(match world.column_top(dim, x, z, skip) {
+                None => {
+                    unloaded += 1;
+                    "-".into()
+                }
+                Some(None) => {
+                    empty += 1;
+                    "~".into()
+                }
+                Some(Some((y, b))) => {
+                    min = Some(min.map_or(y, |m| m.min(y)));
+                    max = Some(max.map_or(y, |m| m.max(y)));
+                    let fluid = match b.name.as_str() {
+                        "minecraft:water" | "minecraft:bubble_column" => {
+                            water += 1;
+                            "w"
+                        }
+                        "minecraft:lava" => {
+                            lava += 1;
+                            "l"
+                        }
+                        _ => "",
+                    };
+                    format!("{y}{fluid}")
+                }
+            });
+        }
+        rows.push(row.join(" "));
+    }
+    Ok(json!({
+        "dimension": dim,
+        "from": {"x": x0, "z": z0},
+        "to": {"x": x1, "z": z1},
+        "width": w,
+        "length": l,
+        "ground": ground,
+        "legend": "rows[i] is z = from.z + i (north to south); its j-th value is x = from.x + j (west to east): the y of the highest block that is not air (with ground: nor leaves, logs, plants); w = the top block is water, l = lava, - = not loaded, ~ = loaded but empty",
+        "rows": rows,
+        "min": min,
+        "max": max,
+        "unloaded": unloaded,
+        "empty": empty,
+        "water": water,
+        "lava": lava,
+    }))
+}
 
 /// How to run a compiled command list.
 struct Run {
@@ -1215,6 +1307,14 @@ impl Tools {
                         json!({"dimension": dim, "pos": null, "block": null, "note": "column not loaded"})
                     }
                 })
+            }
+            BlocksQuery::Heightmap => {
+                let (Some(from), Some(to)) = (a.from, a.to) else {
+                    return Err(Error::Invalid(
+                        "query \"heightmap\" needs `from` and `to` (x and z)".into(),
+                    ));
+                };
+                Ok(heightmap(&world, &dim, from, to, a.ground)?)
             }
         }
     }
@@ -1855,6 +1955,72 @@ mod tests {
             .unwrap_err();
         assert!(matches!(e, Error::Unsupported(_)), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn heightmap_rows() {
+        let (b, t) = one(Edition::Java);
+        let w = b.world_ref();
+        let d = Dimension::Overworld;
+        // Chunk (0, 0): ground at y 60, a tree at (1, 1), water at (2, 0), an empty column at
+        // (0, 1) once the chunk is loaded.
+        for x in 0..3 {
+            for z in 0..2 {
+                w.set_block(&d, BlockPos::new(x, 60, z), BlockState::new("grass_block"));
+            }
+        }
+        w.set_block(&d, BlockPos::new(0, 60, 1), BlockState::air());
+        for y in 61..65 {
+            w.set_block(
+                &d,
+                BlockPos::new(1, y, 1),
+                BlockState::new("oak_log").with("axis", "y"),
+            );
+        }
+        w.set_block(&d, BlockPos::new(1, 65, 1), BlockState::new("oak_leaves"));
+        w.set_block(
+            &d,
+            BlockPos::new(2, 61, 0),
+            BlockState::new("water").with("level", "0"),
+        );
+        w.set_block(&d, BlockPos::new(0, 61, 0), BlockState::new("short_grass"));
+        let q = |ground: bool| json!({"query": "heightmap", "from": {"x": 0, "z": 0}, "to": {"x": 2, "y": 99, "z": 1}, "ground": ground});
+        let v = t.call("blocks", q(false)).await.unwrap();
+        assert_eq!(v["rows"], json!(["61 60 61w", "~ 65 60"]), "{v}");
+        assert_eq!(v["min"], 60);
+        assert_eq!(v["max"], 65);
+        assert_eq!(v["water"], 1);
+        assert_eq!(v["empty"], 1);
+        let v = t.call("blocks", q(true)).await.unwrap();
+        assert_eq!(v["rows"], json!(["60 60 61w", "~ 60 60"]), "{v}");
+        // Unloaded columns; size limit; region still needs y.
+        let v = t
+            .call(
+                "blocks",
+                json!({"query": "heightmap", "from": {"x": 15, "z": 0}, "to": {"x": 16, "z": 0}}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(v["rows"], json!(["~ -"]));
+        assert_eq!(v["unloaded"], 1);
+        assert!(
+            t.call(
+                "blocks",
+                json!({"query": "heightmap", "from": {"x": 0, "z": 0}, "to": {"x": 128, "z": 0}})
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            t.call("blocks", json!({"query": "heightmap"}))
+                .await
+                .is_err()
+        );
+        let e = t
+            .call("blocks", json!({"query": "region", "from": {"x": 0, "z": 0}, "to": {"x": 1, "y": 1, "z": 0}}))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("from.y"), "{e}");
     }
 
     #[tokio::test]

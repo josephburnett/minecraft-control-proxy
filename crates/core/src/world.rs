@@ -255,6 +255,20 @@ impl World {
 
     /// Highest non-air block at (x, z) within loaded sections.
     pub fn surface(&self, dimension: &Dimension, x: i32, z: i32) -> Option<(BlockPos, BlockState)> {
+        self.column_top(dimension, x, z, |_| false)
+            .flatten()
+            .map(|(y, b)| (BlockPos::new(x, y, z), b))
+    }
+
+    /// Highest block at (x, z) that is neither air nor `skip`ped: `None` when the chunk is not
+    /// loaded, `Some(None)` when every loaded block of the column is air or skipped.
+    pub fn column_top(
+        &self,
+        dimension: &Dimension,
+        x: i32,
+        z: i32,
+        skip: impl Fn(&BlockState) -> bool,
+    ) -> Option<Option<(i32, BlockState)>> {
         let g = self.lock();
         let dimension_id = g.dimensions.iter().position(|d| d == dimension)? as u32;
         let sections = g.chunks.get(&ChunkKey {
@@ -266,15 +280,22 @@ impl World {
         ys.sort_unstable_by(|a, b| b.cmp(a));
         for sy in ys {
             let section = &sections[&sy];
+            // A section of one air-like or skipped state is passed over whole.
+            if let [only] = section.palette.as_slice()
+                && (only.is_air() || skip(only))
+            {
+                continue;
+            }
             for ly in (0..16u8).rev() {
                 if let Some(b) = section.get((x & 15) as u8, ly, (z & 15) as u8)
                     && !b.is_air()
+                    && !skip(b)
                 {
-                    return Some((BlockPos::new(x, sy * 16 + ly as i32, z), b.clone()));
+                    return Some(Some((sy * 16 + ly as i32, b.clone())));
                 }
             }
         }
-        None
+        Some(None)
     }
 }
 

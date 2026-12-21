@@ -71,7 +71,8 @@ Sponge `.schem` file, list saved and downloaded ones, and paste one rotated or m
 position (the minimum corner of the result). Save a site before building on it to be able to undo \
 (paste it back with `skip_air` false). Java only.
 - `place_blocks`: real client block placement for detail work where commands are not allowed.
-- `blocks`: query loaded chunks (at, region, find, surface).
+- `blocks`: query loaded chunks (at, region, find, surface, heightmap). Survey a building site with \
+one `heightmap` (with `ground` to see through trees) rather than many `surface` calls.
 - `teleport`: /tp with confirmation from the stream.
 - `players`, `entities`, `inventory`: live state. `chat`: send a message.
 - `events`: read the event log; pass the returned `next` as `after` and use `wait_ms` to long-poll.
