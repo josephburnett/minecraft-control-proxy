@@ -7,6 +7,7 @@
 
 pub mod build;
 pub mod events;
+pub mod nbt;
 pub mod snapshot;
 pub mod testing;
 pub mod tools;
