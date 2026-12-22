@@ -48,7 +48,7 @@ The Makefile also has `make build`, `make test`, `make lint`, `make clean` and `
 (bundles a new Java release's data; see `crates/java/data/README.md`).
 
 `make script NAME=<name>` runs one of the scripts in `examples/` against the running proxy, with no AI
-involved: `mob_guard` kills hostile mobs near the player, `house` builds a house,
+involved: `mob_guard` installs command blocks that kill hostile mobs near anyone wearing a diamond helmet, `house` builds a house,
 `railway` builds an elevated minecart railway whose stations hand out and collect carts by themselves. They call the same
 tools over the proxy's socket (`examples/mcs.py` is the small client), so they are a starting point for your own.
 
