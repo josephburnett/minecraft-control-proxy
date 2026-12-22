@@ -12,7 +12,10 @@ everywhere, with nothing running outside the world.
 the house, replacing what that container held. Change a barrel and the next refill follows it.
 
 To add a feature, give it a free slot in FEATURES and run this again. A rebuild resets
-every lever to the state given here and every stock barrel to the STOCK list.
+every lever to the state given here and every stock barrel to the STOCK list; to install
+one switch and leave the rest alone:
+
+    make script NAME=control_room ARGS=--switch=3
 """
 import sys
 
@@ -106,6 +109,10 @@ FEATURES = {
         "tag @a remove mob_guard",
         "execute as @a if items entity @s armor.head minecraft:diamond_helmet run tag @s add mob_guard",
     ] + [f"execute at @a[tag=mob_guard] run kill @e[type={k},tag=!specimen,distance=..{RADIUS}]" for k in HOSTILE]),
+    2: (("Line sweeper", "stray carts"), True, False, [
+        # a station cart left empty anywhere but a station's waiting or arrival rail is removed
+        "execute as @e[type=minecart,nbt={Invulnerable:1b}] at @s unless data entity @s Passengers "
+        "unless block ~ ~ ~ powered_rail[powered=false] run kill @s"]),
     1: (("Refill house", "on = once"), False, True, [
         # each house container gets exactly what its stock barrel holds; what it held before is replaced
         "data modify block %d %d %d Items set from block %d %d %d Items" % (*house, *shelf)
@@ -150,13 +157,16 @@ def shell():
     return c
 
 
-def console():
-    c = [
+def console(only=None):
+    """The console wall and the racks; with `only`, just that slot's lever, lamp, plate and rack."""
+    c = [] if only is not None else [
         f"fill {X0+1} {F+1} {WALL} {X1-1} {TOP-1} {WALL} glass",
         f"setblock {X1-1} {F+1} {WALL} spruce_door[half=lower,facing=north]",
         f"setblock {X1-1} {F+2} {WALL} spruce_door[half=upper,facing=north]",
     ]
     for slot, x in enumerate(SLOTS):
+        if only is not None and slot != only:
+            continue
         name, on, once, chain = FEATURES.get(slot, (("Spare", ""), False, False, []))
         assert len(chain) <= 36, "a rack holds 36 command blocks"
         c.append(f"fill {x} {F+1} {Z0+1} {x} {TOP-1} {WALL-1} air")
@@ -206,7 +216,11 @@ def furniture():
     return c
 
 
-commands = [f"forceload add {SLOTS[0]} {Z0} {SLOTS[-1]} {WALL}"] + shell() + console() + furniture()
+slot = next((int(a.split("=")[1]) - 1 for a in sys.argv[1:] if a.startswith("--switch=")), None)
+if slot is None:
+    commands = [f"forceload add {SLOTS[0]} {Z0} {SLOTS[-1]} {WALL}"] + shell() + console() + furniture()
+else:
+    commands = console(slot)
 commands += ["gamerule command_block_output false"]
 assert max(map(len, commands)) <= 256, max(commands, key=len)
 if "--dry" in sys.argv:
