@@ -3,6 +3,8 @@
 
     make script NAME=railway              build every station and line below
     make script NAME=railway ARGS=--dry   count the commands without running them
+    make script NAME=railway ARGS='Home "West Shore"'
+                                          build only those stations and the line between them
 
 To extend the network, add a station to STATIONS and a line to LINES, then run it
 again: building is repeatable, and what is already there is simply rebuilt.
@@ -11,7 +13,8 @@ The pattern
   Station  An 11x11 roofed concourse whose floor is 6 blocks above the ground, with
            stairs down from its south-west corner. Each of its four faces (N, E, S, W)
            can take one line.
-  Line     Straight, 5 wide: kerb, track, walkway, track, kerb. Carts keep right.
+  Line     Straight or with one right-angle turn, 5 wide: kerb, track, walkway, track,
+           kerb. Carts keep right.
            A powered rail sits on a redstone block every 8 blocks, a pier stands
            every 8 blocks, and a lamp every 16. Where the two stations differ in
            height the line climbs one block per block on powered rails.
@@ -29,10 +32,13 @@ STATIONS = {
     # name: centre x, centre z, y of the ground's top block
     "Home": (613, 311, 63),
     "East Shore": (770, 311, 71),
+    "West Shore": (462, 452, 69),
 }
 LINES = [
-    # from, face, to, face, and how far from the higher station the slope ends
-    ("Home", "E", "East Shore", "W", 51),
+    # lower station, its face, higher station, its face, and how far from the lower one the slope starts.
+    # The faces either look at each other or are at right angles, which gives the line one turn.
+    ("Home", "E", "East Shore", "W", 98),
+    ("Home", "S", "West Shore", "E", 20),
 ]
 
 RISE = 6  # the floor block is this far above the ground block
@@ -75,9 +81,10 @@ def station(name, faces):
     cx, cz, g = STATIONS[name]
     d = g + RISE  # floor block; people and rails are at d + 1
     c = [
+        f"kill @e[type=minecart,x={cx-6},y={g-2},z={cz-6},dx=12,dy={RISE+4},dz=12]",  # the old waiting carts
         f"fill {cx-5} {g+1} {cz-5} {cx+5} {d+3} {cz+5} air",
         f"fill {cx-6} {d+4} {cz-6} {cx+6} {d+8} {cz+6} air",
-        f"fill {cx-2} {g+1} {cz+6} {cx-5} {d+3} {cz+12} air",
+        f"fill {cx-5} {g+1} {cz+6} {cx-3} {d+3} {cz+12} air",
         # floor, keel beam for the command blocks, legs
         f"fill {cx-5} {d} {cz-5} {cx+5} {d} {cz+5} stone_bricks",
         f"fill {cx-4} {d} {cz-4} {cx+4} {d} {cz+4} spruce_planks",
@@ -176,26 +183,18 @@ def bays(f, d, dest):
     return c
 
 
-def line(a, face_a, b, face_b, slope_end):
-    """Commands for the line between two stations that face each other, built from the lower one."""
-    if STATIONS[a][2] > STATIONS[b][2]:
-        a, face_a, b, face_b = b, face_b, a, face_a
-    (ax, az, ag), (bx, bz, bg) = STATIONS[a], STATIONS[b]
-    f = Frame(ax, az, face_a)
-    length = (bx - ax) * f.d[0] + (bz - az) * f.d[1]
-    assert length > 12 and f.at(length, 0, 0) == (bx, 0, bz), "the two stations must face each other in a straight line"
-    assert DIRS[face_b] == (-f.d[0], -f.d[1]), "the two faces must be opposite"
-    low, high = ag + RISE, bg + RISE
-    top = length - slope_end  # first t on the high level
-    foot = top - (high - low)  # first t of the slope
-    assert foot > 8, "no room for the slope"
-    first, last = 6, length - 6
+def level(t, low, high, foot):
+    return min(high, max(low, low + t - foot))
+
+
+def arm(f, first, last, low, high, foot):
+    """A straight double track in frame f from t=first to t=last, climbing from low to high at t=foot."""
+    top = foot + high - low  # first t on the high level
     c = []
-    for t in range(first, last + 1, 16):  # clear the way, trees included
+    for t in range(first, last + 1, 16):  # clear the way, trees and hilltops included
         u = min(t + 15, last)
-        y = low if u < foot else high if t >= top else low
-        c.append(f.fill(t, -3, y + 1, u, 3, (high if u >= foot else low) + 7, "air"))
-    for t1, t2, y in ((first, foot, low), (top, last, high)):
+        c.append(f.fill(t, -3, level(t, low, high, foot) + 1, u, 3, level(u, low, high, foot) + 7, "air"))
+    for t1, t2, y in [(first, last, low)] if high == low else [(first, foot, low), (top, last, high)]:
         c += [
             f.fill(t1, -2, y, t2, 2, y, "stone_bricks"),
             f.fill(t1, 0, y, t2, 0, y, "spruce_planks"),
@@ -217,7 +216,7 @@ def line(a, face_a, b, face_b, slope_end):
     for t in range(first, last + 1):
         if foot <= t < top:
             continue
-        y = low if t < foot else high
+        y = level(t, low, high, foot)
         if t % 8 == 0:
             for s in (-1, 1):
                 c += [
@@ -240,33 +239,97 @@ def line(a, face_a, b, face_b, slope_end):
     return c
 
 
-def chunks():
-    """Force-load ranges that cover everything, so it can be built from anywhere."""
-    xs = [s[0] for s in STATIONS.values()]
-    zs = [s[1] for s in STATIONS.values()]
-    return f"{min(xs)-16} {min(zs)-16} {max(xs)+16} {max(zs)+16}"
+def corner(cx, cz, fa, fb, y):
+    """The 5x5 turn where the arms from two stations meet. Cell (i, j) is i toward a's station, j toward b's."""
+    a, b = (-fa.d[0], -fa.d[1]), (-fb.d[0], -fb.d[1])
+
+    def at(i, j, yy):
+        return "%d %d %d" % (cx + i * a[0] + j * b[0], yy, cz + i * a[1] + j * b[1])
+
+    def fill(i1, j1, y1, i2, j2, y2, block):
+        p, q = [int(v) for v in at(i1, j1, y1).split()], [int(v) for v in at(i2, j2, y2).split()]
+        return "fill %d %d %d %d %d %d %s" % (*[min(u, v) for u, v in zip(p, q)], *[max(u, v) for u, v in zip(p, q)], block)
+
+    ns, ew = sorted((NAMES[a], NAMES[b]), key=lambda n: n in ("east", "west"))
+    c = [
+        fill(-3, -3, y + 1, 2, 2, y + 7, "air"),
+        fill(-2, -2, y, 2, 2, y, "stone_bricks"),
+        fill(0, 0, y, 2, 0, y, "spruce_planks"),
+        fill(0, 0, y, 0, 2, y, "spruce_planks"),
+        fill(-2, -2, y + 1, -2, 2, y + 1, "stone_brick_slab"),
+        fill(-2, -2, y + 1, 2, -2, y + 1, "stone_brick_slab"),
+        "setblock %s stone_brick_slab" % at(2, 2, y + 1),
+        fill(-1, -1, y + 1, 2, -1, y + 1, "rail[shape=%s]" % fa.axis),  # outer track
+        fill(-1, -1, y + 1, -1, 2, y + 1, "rail[shape=%s]" % fb.axis),
+        "setblock %s rail[shape=%s_%s]" % (at(-1, -1, y + 1), ns, ew),
+        "setblock %s rail[shape=%s]" % (at(2, 1, y + 1), fa.axis),  # inner track
+        "setblock %s rail[shape=%s]" % (at(1, 2, y + 1), fb.axis),
+        "setblock %s rail[shape=%s_%s]" % (at(1, 1, y + 1), ns, ew),
+        fill(-2, -2, 25, -2, -2, y - 1, "stone_bricks " + SOFT),
+        fill(2, 2, 25, 2, 2, y - 1, "stone_bricks " + SOFT),
+        "setblock %s stone_brick_wall" % at(-2, -2, y + 1),
+        "setblock %s lantern" % at(-2, -2, y + 2),
+    ]
+    return c
 
 
-def commands():
+def line(a, face_a, b, face_b, foot):
+    """Commands for a line from the lower station to the higher: straight, or with one right-angle turn."""
+    (ax, az, ag), (bx, bz, bg) = STATIONS[a], STATIONS[b]
+    assert ag <= bg, "name the lower station first"
+    fa, fb = Frame(ax, az, face_a), Frame(bx, bz, face_b)
+    low, high = ag + RISE, bg + RISE
+    if fa.d == (-fb.d[0], -fb.d[1]):
+        length = (bx - ax) * fa.d[0] + (bz - az) * fa.d[1]
+        assert length > 12 and fa.at(length, 0, 0) == (bx, 0, bz), "these two faces do not look at each other"
+        return arm(fa, 6, length - 6, low, high, foot)
+    assert fa.d[0] * fb.d[0] + fa.d[1] * fb.d[1] == 0, "the two faces must be opposite or at right angles"
+    cx, cz = (ax, bz) if fa.d[0] == 0 else (bx, az)
+    la = (cx - ax) * fa.d[0] + (cz - az) * fa.d[1]
+    lb = (cx - bx) * fb.d[0] + (cz - bz) * fb.d[1]
+    assert la > 12 and lb > 12 and foot + high - low < la - 3, "the turn does not lie in front of both faces"
+    return arm(fa, 6, la - 3, low, high, foot) + arm(fb, 6, lb - 3, high, high, 0) + corner(cx, cz, fa, fb, high)
+
+
+def chunks(only=()):
+    """Areas to keep loaded while building, so it can be done from anywhere: one per station and per arm."""
+    names = [n for n in STATIONS if not only or n in only]
+    spans = [(STATIONS[n][:2], STATIONS[n][:2]) for n in names]
+    for a, fa, b, _, _ in LINES:
+        if a in names and b in names:
+            (ax, az, _), (bx, bz, _) = STATIONS[a], STATIONS[b]
+            turn = (ax, bz) if DIRS[fa][0] == 0 else (bx, az)
+            spans += [((ax, az), turn), (turn, (bx, bz))]
+    return ["%d %d %d %d" % (min(p[0], q[0]) - 16, min(p[1], q[1]) - 16, max(p[0], q[0]) + 16, max(p[1], q[1]) + 16)
+            for p, q in spans]
+
+
+def commands(only=()):
+    """Everything, or just the named stations and the lines that run between them."""
     faces = {name: {} for name in STATIONS}
     for a, fa, b, fb, _ in LINES:
         faces[a][fa], faces[b][fb] = b, a
     c = []
     for ln in LINES:
-        c += line(*ln)
+        if not only or (ln[0] in only and ln[2] in only):
+            c += line(*ln)
     for name in STATIONS:
-        c += station(name, faces[name])
+        if not only or name in only:
+            c += station(name, faces[name])
     return c
 
 
 def main():
-    c = commands()
+    only = [a for a in sys.argv[1:] if not a.startswith("--")]
+    assert all(a in STATIONS for a in only), "stations are: " + ", ".join(STATIONS)
+    c = commands(only)
     assert max(map(len, c)) <= 256, "a command is too long for the game"
-    print(f"{len(c)} commands for {len(STATIONS)} stations and {len(LINES)} lines")
+    print(f"{len(c)} commands")
     if "--dry" in sys.argv:
         return
     m = MC()
-    m.call("run_commands", {"commands": ["forceload add " + chunks()], "quiet": True})
+    loaded = m.call("run_commands", {"commands": ["forceload add " + a for a in chunks(only)], "quiet": True, "stop_on_error": False})
+    assert all(x["success"] for x in loaded["results"]), "could not keep the building site loaded"
     bad = 0
     for i in range(0, len(c), 40):
         r = m.call("run_commands", {"commands": c[i:i + 40], "quiet": True, "stop_on_error": False, "timeout_ms": 700})
@@ -276,7 +339,7 @@ def main():
                 bad += 1
                 print("FAILED", x["command"][:90], out[:120])
     if "--keep-loaded" not in sys.argv:
-        m.call("run_commands", {"commands": ["forceload remove " + chunks()], "quiet": True})
+        m.call("run_commands", {"commands": ["forceload remove " + a for a in chunks(only)], "quiet": True, "stop_on_error": False})
     print("built" if not bad else f"built, with {bad} failures")
 
 
