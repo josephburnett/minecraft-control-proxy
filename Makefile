@@ -42,6 +42,6 @@ add-version: ## Bundle a Java release (V=26.5): download, generate its data, rep
 	@test -n "$(V)" || { echo "usage: make add-version V=<Java release, e.g. 26.5>"; exit 1; }
 	$(CARGO) run -q --release -p mcbridge-gendata -- add-version $(V)
 
-script: ## Run an example script against the running proxy (NAME=mob_guard; ARGS= passes arguments)
+script: ## Run an example script against the running proxy (NAME=control_room; ARGS= passes arguments)
 	@test -f "examples/$(NAME).py" || { echo "usage: make script NAME=<one of: $(patsubst examples/%.py,%,$(filter-out examples/mcs.py,$(wildcard examples/*.py)))>"; exit 1; }
 	python3 -B examples/$(NAME).py $(ARGS)
