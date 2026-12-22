@@ -147,6 +147,7 @@ def station(name, faces):
                 c.append(f.set(5, s, d + 1, "spruce_fence"))
         if face in faces:
             c += bays(f, d, faces[face])
+    c.append(f"kill @e[type=minecart,x={cx-6},y={g-2},z={cz-6},dx=12,dy={RISE-2},dz=12]")  # any that fell during the rebuild
     return c
 
 
