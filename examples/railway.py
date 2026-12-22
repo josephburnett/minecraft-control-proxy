@@ -18,6 +18,9 @@ The pattern
            A powered rail sits on a redstone block every 8 blocks, a pier stands
            every 8 blocks, and a lamp every 16. Where the two stations differ in
            height the line climbs one block per block on powered rails.
+  High     For long distances: 12 blocks out of the station the line leaves the viaduct and
+  line     climbs to a level three times as high, where it is two bare tracks on slabs
+           with a pillar every 32 blocks. It comes down the same way at the far end.
   Carts    Each face has a departure bay and an arrival pocket, run by four command
            blocks under the floor. A cart always waits in the bay; sitting in it
            powers the rail under it and it leaves, and a new cart appears once it is
@@ -33,12 +36,16 @@ STATIONS = {
     "Home": (613, 311, 63),
     "East Shore": (770, 311, 71),
     "West Shore": (462, 452, 69),
+    "Badlands": (190, -297, 70),
 }
 LINES = [
     # lower station, its face, higher station, its face, and how far from the lower one the slope starts.
     # The faces either look at each other or are at right angles, which gives the line one turn.
     ("Home", "E", "East Shore", "W", 98),
     ("Home", "S", "West Shore", "E", 20),
+    # A sixth value makes it a high line: the level of its track bed, which it climbs to soon after
+    # leaving each station. Three times a station's height (18 above the ground) is the usual choice.
+    ("Home", "N", "Badlands", "E", 0, 87),
 ]
 
 RISE = 6  # the floor block is this far above the ground block
@@ -183,47 +190,95 @@ def bays(f, d, dest):
     return c
 
 
-def level(t, low, high, foot):
-    return min(high, max(low, low + t - foot))
+def profile(first, last, start, steps):
+    """The support block's y under the rail at each t, and whether the rail there is flat, up or down.
+
+    `steps` lists (t, level): from that t the track climbs or falls one block per block to that level.
+    """
+    h, kind, base, cur = {}, {}, {}, start
+    for t in range(first, last + 1):
+        h[t], kind[t], base[t] = cur, "flat", cur
+    for foot, target in steps:
+        n = abs(target - cur)
+        assert first <= foot and foot + n <= last, "a slope does not fit on its arm"
+        for k in range(n):
+            t = foot + k
+            kind[t] = "up" if target > cur else "down"
+            h[t] = cur + k if target > cur else cur - k - 1
+            base[t] = min(cur, target)
+        for t in range(foot + n, last + 1):
+            h[t] = base[t] = target
+        cur = target
+    return h, kind, base
 
 
-def arm(f, first, last, low, high, foot):
-    """A straight double track in frame f from t=first to t=last, climbing from low to high at t=foot."""
-    top = foot + high - low  # first t on the high level
+def runs(ts, key):
+    """Group consecutive t with the same key into (t1, t2, key)."""
+    out = []
+    for t in ts:
+        if out and out[-1][1] == t - 1 and out[-1][2] == key(t):
+            out[-1][1] = t
+        else:
+            out.append([t, t, key(t)])
+    return out
+
+
+def arm(f, first, last, start, steps, high=None):
+    """A straight double track in frame f from t=first to t=last.
+
+    It is a stone viaduct, except from t=high[0] to t=high[1], where it is the high line:
+    two bare tracks on slabs with a pillar every 32 blocks.
+    """
+    h, kind, base = profile(first, last, start, steps)
+    slim = lambda t: high is not None and high[0] <= t <= high[1]
+    rail = "rail[shape=%s]" % f.axis
     c = []
     for t in range(first, last + 1, 16):  # clear the way, trees and hilltops included
         u = min(t + 15, last)
-        c.append(f.fill(t, -3, level(t, low, high, foot) + 1, u, 3, level(u, low, high, foot) + 7, "air"))
-    for t1, t2, y in [(first, last, low)] if high == low else [(first, foot, low), (top, last, high)]:
-        c += [
-            f.fill(t1, -2, y, t2, 2, y, "stone_bricks"),
-            f.fill(t1, 0, y, t2, 0, y, "spruce_planks"),
-            f.fill(t1, -2, y + 1, t2, -2, y + 1, "stone_brick_slab"),
-            f.fill(t1, 2, y + 1, t2, 2, y + 1, "stone_brick_slab"),
-            f.fill(t1, -1, y + 1, t2, -1, y + 1, "rail[shape=%s]" % f.axis),
-            f.fill(t1, 1, y + 1, t2, 1, y + 1, "rail[shape=%s]" % f.axis),
-        ]
-    for k in range(high - low):  # the slope: every rail powered
-        t, y = foot + k, low + k
-        c.append(f.fill(t, -2, low, t, 2, y, "stone_bricks"))
-        for s in (-2, 0, 2):
-            c.append(f.set(t, s, y + 1, "stone_brick_stairs[facing=%s]" % f.out))
-        for s in (-1, 1):
+        ys = [h[v] for v in range(t, u + 1)]
+        c.append(f.fill(t, -3, min(ys) + 1, u, 3, max(ys) + 7, "air"))
+    for t1, t2, (flat, thin, y) in runs(range(first, last + 1), lambda t: (kind[t] == "flat", slim(t), h[t])):
+        if flat and thin:
+            for s in (-1, 1):
+                c += [f.fill(t1, s, y, t2, s, y, "deepslate_brick_slab[type=top]"), f.fill(t1, s, y + 1, t2, s, y + 1, rail)]
+        elif flat:
             c += [
-                f.set(t, s, y, "redstone_block"),
-                f.set(t, s, y + 1, "powered_rail[shape=ascending_%s,powered=true]" % f.out),
+                f.fill(t1, -2, y, t2, 2, y, "stone_bricks"),
+                f.fill(t1, 0, y, t2, 0, y, "spruce_planks"),
+                f.fill(t1, -2, y + 1, t2, -2, y + 1, "stone_brick_slab"),
+                f.fill(t1, 2, y + 1, t2, 2, y + 1, "stone_brick_slab"),
+                f.fill(t1, -1, y + 1, t2, -1, y + 1, rail),
+                f.fill(t1, 1, y + 1, t2, 1, y + 1, rail),
             ]
     for t in range(first, last + 1):
-        if foot <= t < top:
-            continue
-        y = level(t, low, high, foot)
-        if t % 8 == 0:
+        y = h[t]
+        if kind[t] != "flat":  # a slope: every rail powered, from a redstone block every fourth
+            uphill = f.out if kind[t] == "up" else f.back
+            if slim(t):
+                under = "redstone_block" if t % 4 == 0 else "deepslate_bricks"
+            else:
+                under = "redstone_block"
+                c.append(f.fill(t, -2, base[t], t, 2, y, "stone_bricks"))
+                for s in (-2, 0, 2):
+                    c.append(f.set(t, s, y + 1, "stone_brick_stairs[facing=%s]" % uphill))
+            for s in (-1, 1):
+                c += [f.set(t, s, y, under), f.set(t, s, y + 1, "powered_rail[shape=ascending_%s,powered=true]" % uphill)]
+        elif t % 8 == 0:
             for s in (-1, 1):
                 c += [
                     f.set(t, s, y, "redstone_block"),
                     f.set(t, s, y + 1, "powered_rail[shape=%s,powered=true]" % f.axis),
                 ]
-        if t % 8 == 4:
+        if slim(t) and t % 32 == 12:  # a pillar with a crossbeam and two braces
+            c += [
+                f.fill(t, 0, 25, t, 0, y - 1, "deepslate_bricks " + SOFT),
+                f.set(t, 0, y, "deepslate_bricks"),
+                f.set(t, 1, y - 1, "deepslate_brick_stairs[half=top,facing=%s]" % f.left),
+                f.set(t, -1, y - 1, "deepslate_brick_stairs[half=top,facing=%s]" % f.right),
+            ]
+            if kind[t] == "flat":
+                c += [f.set(t, s, y, "deepslate_bricks") for s in (-1, 1)]
+        if not slim(t) and kind[t] == "flat" and t % 8 == 4:
             c += [
                 f.fill(t, -2, 25, t, -2, y - 1, "stone_bricks " + SOFT),
                 f.fill(t, 2, 25, t, 2, y - 1, "stone_bricks " + SOFT),
@@ -239,7 +294,7 @@ def arm(f, first, last, low, high, foot):
     return c
 
 
-def corner(cx, cz, fa, fb, y):
+def corner(cx, cz, fa, fb, y, slim=False):
     """The 5x5 turn where the arms from two stations meet. Cell (i, j) is i toward a's station, j toward b's."""
     a, b = (-fa.d[0], -fa.d[1]), (-fb.d[0], -fb.d[1])
 
@@ -251,30 +306,42 @@ def corner(cx, cz, fa, fb, y):
         return "fill %d %d %d %d %d %d %s" % (*[min(u, v) for u, v in zip(p, q)], *[max(u, v) for u, v in zip(p, q)], block)
 
     ns, ew = sorted((NAMES[a], NAMES[b]), key=lambda n: n in ("east", "west"))
-    c = [
-        fill(-3, -3, y + 1, 2, 2, y + 7, "air"),
-        fill(-2, -2, y, 2, 2, y, "stone_bricks"),
-        fill(0, 0, y, 2, 0, y, "spruce_planks"),
-        fill(0, 0, y, 0, 2, y, "spruce_planks"),
-        fill(-2, -2, y + 1, -2, 2, y + 1, "stone_brick_slab"),
-        fill(-2, -2, y + 1, 2, -2, y + 1, "stone_brick_slab"),
-        "setblock %s stone_brick_slab" % at(2, 2, y + 1),
+    c = [fill(-3, -3, y + 1, 2, 2, y + 7, "air")]
+    if slim:
+        c += [fill(-1, -1, y, 1, 1, y, "deepslate_bricks"), fill(0, 0, 25, 0, 0, y - 1, "deepslate_bricks " + SOFT)]
+        c += ["setblock %s deepslate_brick_slab[type=top]" % at(i, j, y) for i, j in ((2, 1), (2, -1), (1, 2), (-1, 2))]
+    else:
+        c += [
+            fill(-2, -2, y, 2, 2, y, "stone_bricks"),
+            fill(0, 0, y, 2, 0, y, "spruce_planks"),
+            fill(0, 0, y, 0, 2, y, "spruce_planks"),
+            fill(-2, -2, y + 1, -2, 2, y + 1, "stone_brick_slab"),
+            fill(-2, -2, y + 1, 2, -2, y + 1, "stone_brick_slab"),
+            "setblock %s stone_brick_slab" % at(2, 2, y + 1),
+            fill(-2, -2, 25, -2, -2, y - 1, "stone_bricks " + SOFT),
+            fill(2, 2, 25, 2, 2, y - 1, "stone_bricks " + SOFT),
+            "setblock %s stone_brick_wall" % at(-2, -2, y + 1),
+            "setblock %s lantern" % at(-2, -2, y + 2),
+        ]
+    c += [
         fill(-1, -1, y + 1, 2, -1, y + 1, "rail[shape=%s]" % fa.axis),  # outer track
         fill(-1, -1, y + 1, -1, 2, y + 1, "rail[shape=%s]" % fb.axis),
         "setblock %s rail[shape=%s_%s]" % (at(-1, -1, y + 1), ns, ew),
         "setblock %s rail[shape=%s]" % (at(2, 1, y + 1), fa.axis),  # inner track
         "setblock %s rail[shape=%s]" % (at(1, 2, y + 1), fb.axis),
         "setblock %s rail[shape=%s_%s]" % (at(1, 1, y + 1), ns, ew),
-        fill(-2, -2, 25, -2, -2, y - 1, "stone_bricks " + SOFT),
-        fill(2, 2, 25, 2, 2, y - 1, "stone_bricks " + SOFT),
-        "setblock %s stone_brick_wall" % at(-2, -2, y + 1),
-        "setblock %s lantern" % at(-2, -2, y + 2),
     ]
     return c
 
 
-def line(a, face_a, b, face_b, foot):
-    """Commands for a line from the lower station to the higher: straight, or with one right-angle turn."""
+LEAD = 12  # a high line leaves its station as a viaduct for this many blocks before it climbs
+
+
+def line(a, face_a, b, face_b, foot, top=None):
+    """Commands for a line from the lower station to the higher: straight, or with one right-angle turn.
+
+    With `top`, it is a high line: it climbs to that level soon after each station and stays there.
+    """
     (ax, az, ag), (bx, bz, bg) = STATIONS[a], STATIONS[b]
     assert ag <= bg, "name the lower station first"
     fa, fb = Frame(ax, az, face_a), Frame(bx, bz, face_b)
@@ -282,20 +349,26 @@ def line(a, face_a, b, face_b, foot):
     if fa.d == (-fb.d[0], -fb.d[1]):
         length = (bx - ax) * fa.d[0] + (bz - az) * fa.d[1]
         assert length > 12 and fa.at(length, 0, 0) == (bx, 0, bz), "these two faces do not look at each other"
-        return arm(fa, 6, length - 6, low, high, foot)
+        if top is None:
+            return arm(fa, 6, length - 6, low, [(foot, high)])
+        down = length - LEAD - (top - high) + 1
+        return arm(fa, 6, length - 6, low, [(LEAD, top), (down, high)], (LEAD, length - LEAD))
     assert fa.d[0] * fb.d[0] + fa.d[1] * fb.d[1] == 0, "the two faces must be opposite or at right angles"
     cx, cz = (ax, bz) if fa.d[0] == 0 else (bx, az)
     la = (cx - ax) * fa.d[0] + (cz - az) * fa.d[1]
     lb = (cx - bx) * fb.d[0] + (cz - bz) * fb.d[1]
-    assert la > 12 and lb > 12 and foot + high - low < la - 3, "the turn does not lie in front of both faces"
-    return arm(fa, 6, la - 3, low, high, foot) + arm(fb, 6, lb - 3, high, high, 0) + corner(cx, cz, fa, fb, high)
+    assert la > 12 and lb > 12, "the turn does not lie in front of both faces"
+    if top is None:
+        return arm(fa, 6, la - 3, low, [(foot, high)]) + arm(fb, 6, lb - 3, high, []) + corner(cx, cz, fa, fb, high)
+    return (arm(fa, 6, la - 3, low, [(LEAD, top)], (LEAD, la)) + arm(fb, 6, lb - 3, high, [(LEAD, top)], (LEAD, lb))
+            + corner(cx, cz, fa, fb, top, slim=True))
 
 
 def chunks(only=()):
     """Areas to keep loaded while building, so it can be done from anywhere: one per station and per arm."""
     names = [n for n in STATIONS if not only or n in only]
     spans = [(STATIONS[n][:2], STATIONS[n][:2]) for n in names]
-    for a, fa, b, _, _ in LINES:
+    for a, fa, b, *_ in LINES:
         if a in names and b in names:
             (ax, az, _), (bx, bz, _) = STATIONS[a], STATIONS[b]
             turn = (ax, bz) if DIRS[fa][0] == 0 else (bx, az)
@@ -307,7 +380,7 @@ def chunks(only=()):
 def commands(only=()):
     """Everything, or just the named stations and the lines that run between them."""
     faces = {name: {} for name in STATIONS}
-    for a, fa, b, fb, _ in LINES:
+    for a, fa, b, fb, *_ in LINES:
         faces[a][fa], faces[b][fb] = b, a
     c = []
     for ln in LINES:
@@ -329,13 +402,14 @@ def main():
         return
     m = MC()
     loaded = m.call("run_commands", {"commands": ["forceload add " + a for a in chunks(only)], "quiet": True, "stop_on_error": False})
-    assert all(x["success"] for x in loaded["results"]), "could not keep the building site loaded"
+    assert all(x["success"] or "No chunks were marked" in str(x.get("output")) for x in loaded["results"]), \
+        "could not keep the building site loaded"
     bad = 0
     for i in range(0, len(c), 40):
         r = m.call("run_commands", {"commands": c[i:i + 40], "quiet": True, "stop_on_error": False, "timeout_ms": 700})
         for x in r["results"]:
             out = str(x.get("output"))
-            if not x["success"] and "No blocks were filled" not in out and "Could not set the block" not in out:
+            if not x["success"] and not any(ok in out for ok in ("No blocks were filled", "Could not set the block", "No entity was found")):
                 bad += 1
                 print("FAILED", x["command"][:90], out[:120])
     if "--keep-loaded" not in sys.argv:
