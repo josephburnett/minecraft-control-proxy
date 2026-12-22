@@ -7,7 +7,7 @@ Needs operator rights. Stop it with Ctrl-C.
 It sets each mob's own burn timer, as if it had walked through fire; no fire blocks are
 placed, so buildings are safe. Mobs that are immune to fire (blazes, ghasts, magma cubes,
 wither skeletons) and mobs standing in water or rain will not burn. Neutral mobs such as
-endermen and zombified piglins are left alone.
+endermen and zombified piglins are left alone, and so is anything tagged `specimen`.
 """
 import sys
 import time
@@ -36,7 +36,7 @@ while True:
     due = sorted({x["kind"] for x in near if now - last.get(x["kind"], 0) >= REIGNITE_SECONDS})
     for kind in due:
         m.call("run_commands", {"quiet": True, "timeout_ms": 300, "commands": [
-            f"execute as @e[type={kind},distance=..{RADIUS + 2}] run data merge entity @s {{Fire:{BURN_TICKS}s}}"]})
+            f"execute as @e[type={kind},tag=!specimen,distance=..{RADIUS + 2}] run data merge entity @s {{Fire:{BURN_TICKS}s}}"]})
         last[kind] = now
     if due:
         lit = [x for x in near if x["kind"] in due]
