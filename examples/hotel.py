@@ -3,13 +3,14 @@
 
     make script NAME=hotel              build it (again)
     make script NAME=hotel ARGS=--dry   count the commands without running them
+    make script NAME=hotel ARGS=lift    rebuild only that part (parts: see PARTS at the end)
 
 It stands across a street from East Shore station's stairs, with the pool terrace on the
 far side, toward the sea. Along its length it is: stairs, two room bays, the lobby bay,
 one room bay, stairs; a corridor runs down the middle with rooms on both sides.
 
 The lift is a booth in the middle bay on every floor and the roof: jump in it to go up a
-floor, sneak to go down. Fifteen command blocks under the lobby floor move whoever does that.
+floor, sneak to go down one (let go and sneak again for the next). Seventeen command blocks under the lobby floor move whoever does that.
 Beside every room door is a blank "Guest:" sign; a guest checks in by writing their name on it.
 """
 import sys
@@ -187,13 +188,17 @@ def lift():
     here = lambda y, score: f"@a[x={px},y={y},z={pz},distance=..0.6,scores={{lift={score}}}]"
     sneaking = '{type:"entity_properties",entity:"this",predicate:{flags:{is_sneaking:1b}}}'
     chain = ["scoreboard players add @a lift 0", "scoreboard players remove @a[scores={lift=1..}] lift 1",
+             "scoreboard players add @a sneaked 0",
              f"execute as @a store success score @s sneak if predicate {sneaking}"]
     for k in (0, 1, 2):  # a jump is feet about a block above the pad
         chain += [f"scoreboard players set {here(floor(k) + 2.1, 0)} lift 16",
                   f"tp {here(floor(k) + 2.1, 16)} {px} {floor(k + 1) + 1} {pz}"]
     for k in (3, 2, 1):
-        chain += [f"scoreboard players set {here(floor(k) + 1, '0,sneak=1')} lift 17",
+        # going down takes a fresh sneak: one that started this tick
+        chain += [f"scoreboard players set {here(floor(k) + 1, '0,sneak=1,sneaked=0')} lift 17",
                   f"tp {here(floor(k) + 1, 17)} {px} {floor(k - 1) + 1} {pz}"]
+    chain.append("execute as @a run scoreboard players operation @s sneaked = @s sneak")
+    c.append("scoreboard objectives add sneaked dummy")
     c.append("scoreboard objectives add lift dummy")
     c.append("scoreboard objectives add sneak dummy")
     for i, command in enumerate(chain):
@@ -204,7 +209,9 @@ def lift():
 def restaurant():
     """On the roof: a pavilion with a kitchen and bar, tables inside and out, and a glass rail all round."""
     r = TOP  # the roof is its floor
-    fill(0, r + 1, 0, 41, r + 1, 18, "glass_pane outline")
+    fill(1, r + 1, 1, 40, r + 1, 17, "air replace glass_pane")
+    for x1, z1, x2, z2 in ((0, 0, 41, 0), (0, 18, 41, 18), (0, 0, 0, 18), (41, 0, 41, 18)):  # the rail, edge by edge
+        fill(x1, r + 1, z1, x2, r + 1, z2, "glass_pane")
     fill(12, r, 3, 29, r, 15, "spruce_planks")
     for x in (12, 29):
         for z in (3, 15):
@@ -278,15 +285,12 @@ def pool():
         c.append(f"setblock {x} {G+4} {s-1} lantern")
 
 
-shell()
-openings()
-stairs()
-rooms()
-lobby()
-restaurant()
-lift()
-street()
-pool()
+PARTS = [shell, openings, stairs, rooms, lobby, restaurant, lift, street, pool]  # in building order
+only = [a for a in sys.argv[1:] if not a.startswith("--")]
+assert all(a in [p.__name__ for p in PARTS] for a in only), "parts are: " + ", ".join(p.__name__ for p in PARTS)
+for part in PARTS:
+    if not only or part.__name__ in only:
+        part()
 assert max(map(len, c)) <= 256, max(c, key=len)
 print(len(c), "commands")
 if "--dry" in sys.argv:
