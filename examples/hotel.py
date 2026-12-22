@@ -11,7 +11,7 @@ one room bay, stairs; a corridor runs down the middle with rooms on both sides.
 
 The lift is a booth in the middle bay on every floor and the roof: jump in it to go up a
 floor, sneak to go down one (let go and sneak again for the next). Seventeen command blocks under the lobby floor move whoever does that.
-Beside every room door is a blank "Guest:" sign; a guest checks in by writing their name on it.
+Every door closes by itself once nobody is near it. Beside every room door is a blank "Guest:" sign; a guest checks in by writing their name on it.
 """
 import sys
 
@@ -42,7 +42,11 @@ def sign(x, y, z, facing, *lines, glow=False):
     put(x, y, z, "spruce_wall_sign[facing=%s]{front_text:{%smessages:[%s]}}" % (facing, "has_glowing_text:1b," if glow else "", text))
 
 
+DOORS = []  # every door built: (x, y, z, kind, facing, hinge), for the door closer
+
+
 def door(x, y, z, facing, kind="spruce", hinge="left"):
+    DOORS.append((x, y, z, kind, facing, hinge))
     put(x, y, z, f"{kind}_door[half=lower,facing={facing},hinge={hinge}]")
     put(x, y + 1, z, f"{kind}_door[half=upper,facing={facing},hinge={hinge}]")
 
@@ -245,6 +249,31 @@ def restaurant():
             put(x, r + 3, z, "lantern")
 
 
+def doors():
+    """Doors close by themselves once nobody is within 2.5 blocks.
+
+    A marker stands in every doorway, tagged with the kind of door it is; one pair of
+    command blocks per kind closes the open ones that have nobody near.
+    """
+    DOORS.clear()
+    keep, c[:] = c[:], []
+    openings()  # only to list the doors again
+    rooms()
+    c[:] = keep
+    c.append(f"kill @e[type=marker,tag=hotel_door,x={X0-2},y={G-2},z={Z0-2},dx=46,dy=24,dz=23]")
+    kinds = sorted({d[3:] for d in DOORS})
+    for x, y, z, *kind in DOORS:
+        c.append(f"summon marker {X0+x+0.5} {y} {Z0+z+0.5} {{Tags:[hotel_door,hd{kinds.index(tuple(kind))}]}}")
+    chain = []  # `strict` matters: without it each half copies "open" back from the other
+    for i, (kind, facing, hinge) in enumerate(kinds):
+        for dy, half in ((0, "lower"), (1, "upper")):
+            chain.append(f"execute at @e[type=marker,tag=hd{i}] unless entity @a[distance=..2.5] run fill ~ ~{dy} ~ ~ ~{dy} ~ "
+                         f"{kind}_door[half={half},facing={facing},hinge={hinge}] replace {kind}_door[open=true] strict")
+    for i, command in enumerate(chain):
+        kind = "chain_command_block" if i else "repeating_command_block"
+        put(20 + i, G - 2, 15, "%s[facing=east]{Command:'%s',auto:1b}" % (kind, command))
+
+
 def street():
     c.append(f"fill {X0-2} {G+1} {Z0-7} {X1+8} {G+6} {Z0-2} air")
     c.append(f"fill {X0-2} {G-6} {Z0-7} {X1+8} {G-1} {Z0-1} stone_bricks replace #minecraft:replaceable")
@@ -285,7 +314,7 @@ def pool():
         c.append(f"setblock {x} {G+4} {s-1} lantern")
 
 
-PARTS = [shell, openings, stairs, rooms, lobby, restaurant, lift, street, pool]  # in building order
+PARTS = [shell, openings, stairs, rooms, lobby, restaurant, lift, doors, street, pool]  # in building order
 only = [a for a in sys.argv[1:] if not a.startswith("--")]
 assert all(a in [p.__name__ for p in PARTS] for a in only), "parts are: " + ", ".join(p.__name__ for p in PARTS)
 for part in PARTS:
