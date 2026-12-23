@@ -442,7 +442,8 @@ class Stadium:
             "scoreboard players set #wave arena 0",
         ] + [f"{on}1 run data modify block {chest} Items set from block {barrel} Items" for chest, barrel in self.stock] + [
             f"{on}1 at @e[tag=arena_mob] run particle large_smoke ~ ~1 ~ 0.3 0.8 0.3 0.02 40",
-            f'{on}1 {here} run title @a[distance=..100] title ["Level ",{{score:{{name:"#level",objective:arena}}}}]',
+            f'{on}1 {here} run title @a[distance=..100] subtitle ["Level ",{{score:{{name:"#level",objective:arena}}}}]',
+            f'{on}1 {here} run title @a[distance=..100] title {{text:"Boss Battle!",color:red,bold:true}}',
             f"{on}1 run scoreboard players set #time arena 0",
             f"{on}1 run scoreboard players set #state arena 2",
             # The fight: state 2 until it is won (3) or lost (4).
