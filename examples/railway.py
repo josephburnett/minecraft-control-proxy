@@ -414,7 +414,9 @@ def main():
                 bad += 1
                 print("FAILED", x["command"][:90], out[:120])
     if "--keep-loaded" not in sys.argv:
-        m.call("run_commands", {"commands": ["forceload remove " + a for a in chunks(only)], "quiet": True, "stop_on_error": False})
+        # The Control Room's racks sit beside Home station and must stay loaded: put them back.
+        m.call("run_commands", {"commands": ["forceload remove " + a for a in chunks(only)] + ["forceload add 588 290 598 297"],
+                                "quiet": True, "stop_on_error": False})
     print("built" if not bad else f"built, with {bad} failures")
 
 
