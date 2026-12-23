@@ -89,8 +89,8 @@ SHOPS = [
          (ench("bow", power=5, infinity=1, unbreaking=3), 1, 3), ("arrow", 64, 4), (ench("crossbow", quick_charge=3, multishot=1), 1, 2),
          (ench("trident", loyalty=3, impaling=5), 1, 2), (ench("mace", density=5, unbreaking=3), 1, 1), ("wind_charge", 64, 1),
          (ench("shield", unbreaking=3), 1, 4)],
-        [(ench("diamond_" + part, **ARMOR), 1, 3) for part in ("helmet", "chestplate", "leggings", "boots")] +
-        [("iron_" + part, 1, 2) for part in ("helmet", "chestplate", "leggings", "boots")] + [("totem_of_undying", 1, 4)],
+        [(ench(kind + part, **ARMOR), 1, 2) for kind in ("netherite_", "diamond_") for part in ("helmet", "chestplate", "leggings", "boots")] +
+        [("iron_" + part, 1, 2) for part in ("helmet", "chestplate", "leggings", "boots")] + [("totem_of_undying", 1, 3)],
     ]),
     ("Spells", "dark_oak_planks", [
         [(potion("strong_healing"), 1, 5), (potion("strong_healing", "splash_potion"), 1, 3), (potion("strong_strength"), 1, 3),
