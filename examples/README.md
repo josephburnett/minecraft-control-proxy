@@ -157,6 +157,18 @@ if __name__ == "__main__":
 - Take an objective and entity tags of your own, not in the list above, and add the build here.
 - Run `make check-scripts` before building for real.
 
+### Dungeon (`dungeon.py`) — not in the world yet
+Five dark netherite mazes one under the other (each 52 x 52 blocks, 17 cells a side, two-wide
+corridors with loops), sealed in barrier all round and between. Each has a middle room with a
+surprise (five doors, a trapped treasure, a glass maze, an ambush, four levers) and a pit that
+sends you to a corner of the level below; the last pit sends you to `EXIT`. A level somebody has
+been in is put back from its copy (kept 30 blocks below it) as soon as nobody is in it. Site:
+`X, Y, Z` is the north-west corner of the first level's floor, still the test server's
+1000 60 1000; the whole reaches from Y + 5 down to Y - 59. Parts: `shell`, `levels`, `machine`.
+Objective `maze` (`#d0`..`#d4` a level in use, the rooms' flags `#a*`, `#t1`, `#t3`, `#l*`); tag
+`maze_mob` (the ambush). Rack: one layer under the copies, Y - 57. Mazes come from `SEEDS`.
+`PLAYERS` can be pointed at stand-in entities to test it without players.
+
 ## Things learned about commands
 
 - Every chat command must be at most 256 characters; `kit.run` refuses to send a longer one.
@@ -190,6 +202,10 @@ if __name__ == "__main__":
 - Replacing a door's halves with `fill ... replace <door>[open=true]` needs `strict`: without it
   each half copies "open" back from the other.
 - Flowing water travels seven blocks on the level, then needs a drop.
+- Lava and water cannot flow into a `light` block (it can only hold water of its own), so a room
+  that floods has none: the dungeon's treasure room is lit by a lantern instead.
+- A `light[level=1]` block in every floor-level air block stops hostile mobs spawning while
+  staying dark to the eye.
 - Mobs to be removed are teleported out of sight before they are killed, so nothing they drop is
   left behind; a rebuild knocks old fittings off the walls, so their items are swept up after.
 - An animal steps up on anything standing beside a fence and over it; frogs and goats jump fences;
