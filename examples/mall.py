@@ -11,8 +11,10 @@ roofed arcade runs all the way round, and inside that is an open garden with win
 a pond, trees and benches. There is an entrance in the middle of each side, under a
 striped awning; banners hang outside, and the arcade has tinted roof lights and floor tiles.
 
-Four big shops fill the corners and four smaller ones the east and west sides. Only one is
-fitted out: the Workshop, in the north-west. Its walls are lined with a counter of barrels,
+Four big shops fill the corners and four smaller ones the east and west sides. Two are
+fitted out. The pet store, in the north-east, has a pen of big animals and one of small,
+fish tanks in its window, and a counter of barrels of spawn eggs, feed and tack with its
+own Restock lever. The other is the Workshop, in the north-west. Its walls are lined with a counter of barrels,
 each holding one kind of base material, with a framed sample above it; crafting tables,
 furnaces and the other work blocks stand in the middle; the shop window shows a few pieces
 that can be taken. The "Restock" lever by the east counter refills every barrel and the
@@ -296,20 +298,115 @@ def workshop():
     chain = [on + x for x in refill]
     chain += [on + "execute as @e[tag=workshop_show] at @s run tp @s ~ -300 ~", on + "kill @e[tag=workshop_show]"] + [on + x for x in shows]
     chain += [on + f"playsound block.barrel.close block @a {lever} 1 0.8", on + f"setblock {lever} lever[face=wall,facing=west]"]
-    width = 20
-    fill(3, -3, 3, 3 + width - 1, -2, 3 + len(chain) // width, "stone")
+    rack(3, 3, 20, chain)
+
+
+def rack(u0, v0, width, chain):
+    """A chain of command blocks two under the floor, `width` to a row, running every tick."""
+    fill(u0, -3, v0, u0 + width - 1, -2, v0 + len(chain) // width, "stone")
     for i, command in enumerate(chain):
         row, col = divmod(i, width)
-        u = 3 + (col if row % 2 == 0 else width - 1 - col)
+        u = u0 + (col if row % 2 == 0 else width - 1 - col)
         facing = "south" if col == width - 1 else "east" if row % 2 == 0 else "west"
         assert "'" not in command
-        put(u, -2, 3 + row, ("chain_command_block" if i else "repeating_command_block") + f"[facing={facing}]")
-        c.append("data merge block %s {%sCommand:'%s'}" % (pos(u, -2, 3 + row), "auto:1b," if i else "", command))
-    put(3, -3, 3, "redstone_block")  # power for the first block, put in last so that it notices
+        put(u, -2, v0 + row, ("chain_command_block" if i else "repeating_command_block") + f"[facing={facing}]")
+        c.append("data merge block %s {%sCommand:'%s'}" % (pos(u, -2, v0 + row), "auto:1b," if i else "", command))
+    put(u0, -3, v0, "redstone_block")  # power for the first block, put in last so that it notices
     c.append("gamerule command_block_output false")
 
 
-PARTS = [site, shell, color, garden, workshop]
+def eggs(*mobs):
+    return [(m + "_spawn_egg", 16, 1) for m in mobs]
+
+
+# The pet store's counter: one barrel each, as (the sample shown above it, [(item, count, stacks), ...]).
+PETS = [
+    ("cow_spawn_egg", eggs("cow", "pig", "sheep", "chicken", "horse", "donkey", "mule", "goat", "mooshroom", "llama", "rabbit", "bee", "camel")),
+    ("cat_spawn_egg", eggs("cat", "wolf", "parrot", "ocelot", "fox", "panda", "armadillo", "frog", "turtle", "axolotl", "allay", "sniffer")),
+    ("polar_bear_spawn_egg", eggs("polar_bear", "bat", "strider", "trader_llama", "happy_ghast", "tadpole")),
+    ("tropical_fish_spawn_egg", eggs("cod", "salmon", "tropical_fish", "pufferfish", "squid", "glow_squid", "dolphin", "nautilus") +
+     [(b + "_bucket", 1, 2) for b in ("tropical_fish", "axolotl", "cod", "salmon", "pufferfish", "tadpole")]),
+    ("lead", [("lead", 64, 3), ("name_tag", 64, 3), ("saddle", 1, 6), ("bone", 64, 2), ("bucket", 16, 2), ("water_bucket", 1, 4), ("shears", 1, 2)]),
+    ("wheat", [(f, 64, 2) for f in ("wheat", "carrot", "wheat_seeds", "hay_block", "cod", "salmon", "sweet_berries", "bamboo", "golden_carrot",
+                                    "apple", "dandelion", "beetroot")]),
+]
+BIG = [("cow", 55, 3), ("sheep", 57, 4), ("sheep", 55, 8), ("pig", 57, 9), ("horse", 56, 6), ("llama", 58, 11), ("donkey", 54, 11)]
+# No cats or foxes in with these: they hunt rabbits and chickens. No frogs or goats: they jump the fence.
+SMALL = [("rabbit", 46, 2), ("rabbit", 48, 3), ("rabbit", 50, 4), ("rabbit", 47, 5), ("chicken", 49, 2), ("chicken", 50, 5), ("chicken", 46, 4),
+         ("armadillo", 48, 5), ("armadillo", 51, 2)]
+
+
+def petstore():
+    """The north-east shop: u 34..59, v 1..12, its window on the arcade at u 34..46."""
+    box = f"x={X0+34},y={G-1},z={Z0+1},dx=25,dy=6,dz=11"
+    c.append(f"execute as @e[tag=petstore,type=!item_frame] at @s run tp @s ~ -300 ~")
+    c.append("kill @e[tag=petstore]")
+    fill(34, 0, 1, 59, 0, SHOP, "smooth_stone")
+    fill(34, 1, 1, 59, 5, SHOP, "air")
+    for u in range(36, 59, 6):
+        put(u, 5, 6, "lantern[hanging=true]")
+    sign(40, 4, RING + 1, "south", "", "Pet Store")
+    # the pens: big animals at the east end, small ones beside them, a gate into each from the aisle
+    fill(53, 0, 1, 59, 0, SHOP, "grass_block")
+    fill(52, 1, 1, 52, 1, SHOP, "oak_fence")
+    put(52, 1, 10, "oak_fence_gate[facing=east]")
+    fill(45, 0, 1, 51, 0, 6, "moss_block")
+    fill(44, 1, 7, 51, 1, 7, "birch_fence")
+    fill(44, 1, 1, 44, 1, 6, "birch_fence")
+    put(48, 1, 7, "birch_fence_gate[facing=south]")
+    for u, v, text in ((51, 9, "Big"), (46, 8, "Small")):
+        put(u, 1, v, 'oak_sign[rotation=%d]{front_text:{has_glowing_text:1b,messages:["","%s","",""]}}' % (4 if text == "Big" else 0, text))
+    for v in (2, 5):
+        put(58, 1, v, "hay_block")
+    put(59, 1, 12, "water_cauldron[level=3]")
+    put(48, 1, 1, "water_cauldron[level=3]")  # nothing stands beside a fence: an animal would step up on it and over
+    for kind, u, v in BIG + SMALL:
+        c.append(f"summon {kind} {X0+u}.5 {G+1} {Z0+v}.5")
+        c.append(f"execute positioned {X0+u}.5 {G+1} {Z0+v}.5 run tag @e[type={kind},distance=..1.5,limit=1,sort=nearest,tag=!petstore] add petstore")
+    # fish tanks in the shop window, either side of the door
+    for a, b, side in ((34, 37, 38), (43, 46, 42)):
+        lo, hi = min(a, side), max(b, side) if side > b else b + 1
+        fill(lo, 1, 11, hi, 2, 11, GLASS)
+        fill(lo, 3, 11, hi, 3, 12, GLASS)
+        for u in {side, hi if side < a else side}:
+            fill(u, 1, 12, u, 2, 12, GLASS)
+        fill(a, 0, 12, b, 0, 12, "sand")
+        fill(a, 1, 12, b, 2, 12, "water")
+    for u, plant in ((35, "sea_pickle[pickles=3,waterlogged=true]"), (37, "seagrass"), (36, "brain_coral"), (44, "seagrass"),
+                     (45, "sea_pickle[pickles=2,waterlogged=true]"), (46, "tube_coral")):
+        put(u, 1, 12, plant)
+    for u, kind, n in ((35, "tropical_fish", 6), (45, "axolotl", 3)):
+        for i in range(n):
+            c.append("summon %s %d.5 %d %d.5 {FromBucket:1b,Tags:[petstore]}" % (kind, X0 + u + i % 2, G + 2, Z0 + 12))
+    # the counter along the north wall, a desk with a shopkeeper, and the Restock lever
+    c.append(f"kill @e[type=item_frame,tag=petstore_label,{box}]")
+    refill = []
+    for i, (sample, items) in enumerate(PETS):
+        u = 35 + i
+        put(u, 1, 1, "barrel[facing=south]")
+        put(u, -2, 1, "barrel")
+        slots = [(item, count) for item, count, stacks in items for _ in range(stacks)]
+        assert len(slots) <= 27
+        c.extend(f"item replace block {pos(u, -2, 1)} container.{n} with {item} {count}" for n, (item, count) in enumerate(slots))
+        refill.append(f"data modify block {pos(u, 1, 1)} Items set from block {pos(u, -2, 1)} Items")
+        c.append(refill[-1])
+        c.append("summon item_frame %s {Facing:3b,Fixed:1b,Invulnerable:1b,Tags:[petstore_label],Item:{id:%s}}" % (pos(u, 2, 1), sample))
+    fill(36, 1, 5, 41, 1, 5, "smooth_quartz")
+    put(36, 2, 5, "lantern")
+    put(39, 2, 5, "bell[attachment=floor,facing=north]")
+    put(41, 2, 5, "potted_fern")
+    c.append("summon villager %d.5 %d %d.5 {NoAI:1b,Invulnerable:1b,Silent:1b,PersistenceRequired:1b,Tags:[petstore],Rotation:[0f,0f],"
+             'VillagerData:{profession:"minecraft:shepherd",level:2,type:"minecraft:plains"}}' % (X0 + 38, G + 1, Z0 + 4))
+    for u, v, y in ((43, 8, 1), (43, 8, 2), (42, 8, 1), (34, 8, 1)):
+        put(u, y, v, "hay_block")
+    lever = pos(34, 2, 3)
+    put(34, 2, 3, "lever[face=wall,facing=east]")
+    sign(34, 3, 3, "east", "", "Restock")
+    on = f"execute if block {lever} lever[powered=true] run "
+    rack(36, 3, 12, [on + x for x in refill] + [on + f"playsound block.barrel.close block @a {lever} 1 0.8", on + f"setblock {lever} lever[face=wall,facing=east]"])
+
+
+PARTS = [site, shell, color, garden, workshop, petstore]
 
 
 def main():

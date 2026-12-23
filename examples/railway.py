@@ -148,6 +148,8 @@ def station(name, faces):
         if face in faces:
             c += bays(f, d, faces[face])
     c.append(f"kill @e[type=minecart,x={cx-6},y={g-2},z={cz-6},dx=12,dy={RISE-2},dz=12]")  # any that fell during the rebuild
+    if name == "Home":  # Joe's oak planks, which bring the dip at the foot of these stairs level with the ground
+        c.append(f"fill {cx-5} {g+1} {cz+6} {cx-3} {g+1} {cz+12} oak_planks replace air")
     return c
 
 
