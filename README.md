@@ -50,6 +50,7 @@ The Makefile also has `make build`, `make test`, `make lint`, `make clean` and `
 `make script NAME=<name>` runs one of the scripts in `examples/` against the running proxy, with no AI
 involved: `control_room` builds a control room whose levers switch world features such as the mob guard (hostile mobs die near anyone wearing a diamond helmet), `house` builds a house,
 `hotel` builds a three-storey hotel with a lift, a roof restaurant and a pool,
+`cat_machine` builds a basement machine that turns every mob in the house yard into a cat,
 `mall` builds a shopping mall around a garden, with a workshop whose stock a lever refills,
 `stadium` builds a battle arena that shuts its gates and summons a wave of mobs at a chosen level,
 `railway` builds an elevated minecart railway whose stations hand out and collect carts by themselves. They call the same

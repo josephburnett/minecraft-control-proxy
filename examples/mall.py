@@ -8,7 +8,8 @@
 The hotel's street turns north around the back of the station, and the mall stands on the
 far side of it, on ground levelled to the street. Inside the outer ring of shops a glass-
 roofed arcade runs all the way round, and inside that is an open garden with winding paths,
-a pond, trees and benches. There is an entrance in the middle of each side.
+a pond, trees and benches. There is an entrance in the middle of each side, under a
+striped awning; banners hang outside, and the arcade has tinted roof lights and floor tiles.
 
 Four big shops fill the corners and four smaller ones the east and west sides. Only one is
 fitted out: the Workshop, in the north-west. Its walls are lined with a counter of barrels,
@@ -184,6 +185,29 @@ def garden():
             put(u, 2, v, "lantern")
 
 
+COLORS = ["red", "orange", "yellow", "lime", "light_blue", "magenta"]
+
+
+def color():
+    """A little colour: a band, banners and awnings outside; tinted roof lights and floor tiles in the arcade."""
+    for at, out in zip(sides(), ("north", "south", "west", "east")):
+        (u1, v1), (u2, v2) = at(0, 0), at(N, 0)
+        fill(u1, 6, v1, u2, 6, v2, "light_blue_concrete")
+        for i, a in enumerate(range(6, N - 5, 6)):
+            if not 26 <= a <= 34:
+                u, v = at(a, -1)
+                put(u, 3, v, f"{COLORS[i % len(COLORS)]}_wall_banner[facing={out}]")
+        for a in range(27, 34):  # a striped awning over each entrance
+            (u1, v1), (u2, v2) = at(a, -2), at(a, -1)
+            fill(u1, 6, v1, u2, 6, v2, ("red" if a % 2 else "white") + "_wool")
+        for i, a in enumerate(range(15, N - RING, 4)):
+            tint = COLORS[i % len(COLORS)]
+            (u1, v1), (u2, v2) = at(a, RING + 1), at(a, EDGE - 1)
+            fill(u1, 6, v1, u2, 6, v2, tint + "_stained_glass")
+            (u1, v1), (u2, v2) = at(a + 1, RING + 2), at(a + 1, RING + 3)
+            fill(u1, 0, v1, u2, 0, v2, tint + "_concrete")
+
+
 # The Workshop's stock: one barrel each, as (the sample shown above it, [(item, count, stacks), ...]).
 SMALL = {"honey_bottle", "egg", "ender_pearl", "snowball"}  # these stack to 16
 
@@ -285,7 +309,7 @@ def workshop():
     c.append("gamerule command_block_output false")
 
 
-PARTS = [site, shell, garden, workshop]
+PARTS = [site, shell, color, garden, workshop]
 
 
 def main():
