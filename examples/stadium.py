@@ -3,19 +3,25 @@
 
     make script NAME=stadium              build it (again)
     make script NAME=stadium ARGS=--dry   count the commands without running them
+    make script NAME=stadium ARGS="booth machine"   rebuild only those parts (shell, gates, trim, booth, causeway, shops, machine)
 
 Walk in through any of the four gates and pull the lever in the middle. The gates slam
 shut and a wave of mobs appears. Kill them all and the gates open; die, leave the sand
 or push the lever back, and the mobs vanish and the gates open. Either way it is ready
 for the next fight.
 
-The booth beside the main gate sets the level: two buttons and a gauge of ten lights.
-Level 1 is one zombie; level 10 is three wardens. Most levels pick one of two waves.
+The booth beside the main gate sets the level: a row of ten switches, and the level is how
+many are on. Level 1 is one zombie; level 10 is three wardens. Most levels pick one of two
+waves. The mob guard (see control_room) leaves the stadium alone.
+
+Walkways from the other three gates lead to a tavern (food), an armory (weapons and armour)
+and a spell hall (potions, an enchanting table and what it needs). Their chests are filled
+again each time a fight starts.
 
 It stands in the sea west of West Shore station; a causeway from the main gate and a
 path along the shore lead to the foot of the station's stairs. Stairs off each gate
 tunnel climb to the stands. The command blocks are under the sand.
-A rebuild ends any fight in progress and keeps the level.
+A rebuild ends any fight in progress and sets the level back to 1.
 """
 import math
 import sys
@@ -56,6 +62,46 @@ LEVELS = {
     9: [[("warden", 2)]],
     10: [[("warden", 3)]],
 }
+
+
+def ench(item, **levels):
+    return item + "[enchantments={" + ",".join(f'"minecraft:{k}":{v}' for k, v in levels.items()) + "}]"
+
+
+def potion(name, kind="potion"):
+    return f'{kind}[potion_contents={{potion:"minecraft:{name}"}}]'
+
+
+def book(**levels):
+    return "enchanted_book[stored_enchantments={" + ",".join(f'"minecraft:{k}":{v}' for k, v in levels.items()) + "}]"
+
+
+ARMOR = dict(protection=4, unbreaking=3)
+# The three halls out of the other gates: name, floor, and what its chests hold as (item, count, stacks).
+# Every chest is filled again each time a fight starts.
+SHOPS = [
+    ("Tavern", "spruce_planks", [
+        [("cooked_beef", 64, 6), ("bread", 64, 3), ("golden_carrot", 64, 4), ("baked_potato", 64, 2), ("cooked_chicken", 64, 2),
+         ("pumpkin_pie", 64, 2), ("golden_apple", 16, 2), ("honey_bottle", 16, 1), ("milk_bucket", 1, 2), ("cake", 1, 3)],
+    ]),
+    ("Armory", "polished_andesite", [
+        [(ench("diamond_sword", sharpness=5, sweeping_edge=3, unbreaking=3), 1, 4), (ench("diamond_axe", sharpness=5, unbreaking=3), 1, 2),
+         (ench("bow", power=5, infinity=1, unbreaking=3), 1, 3), ("arrow", 64, 4), (ench("crossbow", quick_charge=3, multishot=1), 1, 2),
+         (ench("trident", loyalty=3, impaling=5), 1, 2), (ench("mace", density=5, unbreaking=3), 1, 1), ("wind_charge", 64, 1),
+         (ench("shield", unbreaking=3), 1, 4)],
+        [(ench("diamond_" + part, **ARMOR), 1, 3) for part in ("helmet", "chestplate", "leggings", "boots")] +
+        [("iron_" + part, 1, 2) for part in ("helmet", "chestplate", "leggings", "boots")] + [("totem_of_undying", 1, 4)],
+    ]),
+    ("Spells", "dark_oak_planks", [
+        [(potion("strong_healing"), 1, 5), (potion("strong_healing", "splash_potion"), 1, 3), (potion("strong_strength"), 1, 3),
+         (potion("long_regeneration"), 1, 3), (potion("strong_swiftness"), 1, 3), (potion("long_fire_resistance"), 1, 2),
+         (potion("strong_harming", "splash_potion"), 1, 4), (potion("long_slowness", "splash_potion"), 1, 2)],
+        [("lapis_lazuli", 64, 3), ("experience_bottle", 64, 6), ("book", 64, 1), (book(sharpness=5), 1, 2), (book(protection=4), 1, 2),
+         (book(power=5), 1, 1), (book(unbreaking=3), 1, 2), (book(mending=1), 1, 2), ("nether_wart", 64, 1), ("blaze_powder", 64, 1),
+         ("glass_bottle", 64, 1), ("ender_pearl", 16, 1)],
+    ]),
+]
+WALK = 10  # the length of the walkway to each hall
 SPAWNS = 8  # places on the sand where mobs appear
 ORDER = [0, 4, 2, 6, 1, 5, 3, 7]  # so that the first few of them are spread around the ring
 
@@ -183,34 +229,99 @@ class Stadium:
 
     def booth(self):
         f = Frame(self, DIRS[self.main])
-        f.fill(29, 3, 0, 33, 14, 6, "air")
-        f.fill(29, 3, -self.depth, 33, 14, -2, DARK)
-        f.fill(29, 3, -1, 33, 14, -1, STONE)
-        f.fill(23, 7, 0, 28, 13, 5, STONE)
-        f.fill(29, 7, 0, 29, 13, 5, "polished_deepslate")
-        for t in (7, 13):
+        f.fill(29, 3, 0, 33, 19, 6, "air")
+        f.fill(29, 3, -self.depth, 33, 19, -2, DARK)
+        f.fill(29, 3, -1, 33, 19, -1, STONE)
+        f.fill(23, 7, 0, 28, 18, 5, STONE)
+        f.fill(29, 7, 0, 29, 18, 5, "polished_deepslate")
+        for t in (7, 18):
             f.fill(30, t, 0, 31, t, 4, STONE)
-        f.fill(29, 7, 5, 32, 13, 5, "deepslate_brick_slab")
-        f.put(31, 10, 4, "lantern[hanging=true]")
-        f.put(30, 8, 1, f"stone_button[face=wall,facing={f.out}]")
-        f.put(30, 12, 1, f"stone_button[face=wall,facing={f.out}]")
-        f.put(30, 8, 2, sign("oak", f.out, "", "Harder"))
-        f.put(30, 12, 2, sign("oak", f.out, "", "Easier"))
-        self.up, self.down, self.level_sign = f.pos(30, 8, 1), f.pos(30, 12, 1), f.pos(30, 10, 2)
-        f.put(30, 10, 2, sign("oak", f.out, "", "Level"))
-        self.lamps = [f.pos(29, 12 - i % 5, 3 + i // 5) for i in range(10)]  # level 1 first
+        f.fill(29, 7, 5, 32, 18, 5, "deepslate_brick_slab")
+        for t in (10, 15):
+            f.put(31, t, 4, "lantern[hanging=true]")
+        f.put(30, 12, 3, sign("oak", f.out, "", "Level"))
+        # Ten switches in a row, a light above each; the first is at the left as you face them.
+        self.switches = [f.pos(30, 17 - i, 1) for i in range(10)]
+        self.lamps = [f.pos(29, 17 - i, 2) for i in range(10)]
+        for i in range(10):
+            f.put(30, 17 - i, 1, f"lever[face=wall,facing={f.out},powered={'true' if i == 0 else 'false'}]")
 
     def causeway(self):
         """From the main gate's paving out over the water, on legs."""
-        f = Frame(self, DIRS[self.main])
-        a, b = int(PLAZA) + 1, int(PLAZA) + self.pier
+        self.walkway(Frame(self, DIRS[self.main]), self.pier, 3)  # the first few blocks on one side open onto the booth
+
+    def walkway(self, f, length, gap=0):
+        a, b = int(PLAZA) + 1, int(PLAZA) + length
         f.fill(a, -2, -1, b, 2, -1, STONE)
         f.fill(a, -2, 0, b, -2, 0, "stone_brick_wall")
-        f.fill(a + 3, 2, 0, b, 2, 0, "stone_brick_wall")  # the first few blocks on this side open onto the booth
+        f.fill(a + gap, 2, 0, b, 2, 0, "stone_brick_wall")
         for r in range(a + 3, b + 1, 6):
             for t in (-2, 2):
                 f.fill(r, t, -self.depth, r, t, -2, DARK)
                 f.put(r, t, 1, "torch")
+
+    def shops(self):
+        """A hall at the end of a walkway from each of the other gates."""
+        self.stock = []  # (chest, the hidden barrel it is refilled from)
+        a = int(PLAZA) + WALK + 1  # the hall's platform is r = a .. a+12, t = -6 .. 6
+        for face, (name, floor, chests) in zip([d for d in DIRS if d != self.main], SHOPS):
+            f = Frame(self, DIRS[face])
+            self.walkway(f, WALK)
+            f.fill(a, -6, 0, a + 12, 6, 9, "air")
+            f.fill(a, -6, -self.depth, a + 12, 6, -2, DARK)
+            f.fill(a, -6, -1, a + 12, 6, -1, STONE)
+            f.fill(a + 1, -5, 0, a + 11, 5, 4, STONE)
+            f.fill(a + 1, -5, 5, a + 11, 5, 5, DARK)
+            f.fill(a + 2, -4, 0, a + 10, 4, 4, "air")
+            f.fill(a + 2, -4, -1, a + 10, 4, -1, floor)
+            for r in (a + 1, a + 11):
+                for t in (-5, 5):
+                    f.fill(r, t, 0, r, t, 5, DARK)
+                    f.put(r, t, 6, "campfire")
+            f.fill(a + 1, -1, 0, a + 1, 1, 2, "air")  # the doorway
+            f.put(a, 0, 3, sign("oak", f.back, "", name))
+            for t in (-5, 5):
+                f.fill(a + 4, t, 2, a + 8, t, 3, "iron_bars")
+            for r in (a + 4, a + 8):
+                for t in (-2, 2):
+                    f.put(r, t, 4, "lantern[hanging=true]")
+            spots = [-1, 1] if len(chests) == 2 else [0]
+            if name == "Spells":
+                spots = [-4, 4]
+                f.fill(a + 4, -2, 0, a + 8, 2, 1, "bookshelf")
+                f.fill(a + 5, -1, 0, a + 7, 1, 1, "air")
+                f.fill(a + 4, -1, 0, a + 4, 1, 1, "air")
+                f.put(a + 6, 0, 0, "enchanting_table")
+                f.put(a + 10, -1, 0, "brewing_stand")
+                f.put(a + 10, 1, 0, "brewing_stand")
+                f.put(a + 10, 0, 0, "water_cauldron[level=3]")
+                f.put(a + 2, 4, 0, f"anvil[facing={f.right}]")
+            elif name == "Armory":
+                f.put(a + 4, -4, 0, f"anvil[facing={f.out}]")
+                f.put(a + 6, -4, 0, f"grindstone[face=floor,facing={f.right}]")
+                f.put(a + 8, -4, 0, "smithing_table")
+                f.put(a + 6, 4, 0, "fletching_table")
+                f.put(a + 4, 4, 0, "target")
+            else:
+                for r in (a + 4, a + 8):
+                    for t in (-3, 3):
+                        f.put(r, t, 0, "spruce_fence")
+                        f.put(r, t, 1, "brown_carpet")
+                        f.put(r - 1, t, 0, f"spruce_stairs[facing={f.back}]")
+                        f.put(r + 1, t, 0, f"spruce_stairs[facing={f.out}]")
+                f.put(a + 10, -3, 0, f"smoker[facing={f.back}]")
+                f.put(a + 10, 3, 0, "crafting_table")
+                f.put(a + 10, -4, 0, "barrel[facing=up]")
+                f.put(a + 10, 4, 0, "barrel[facing=up]")
+            for t, items in zip(spots, chests):
+                slots = [(item, count) for item, count, stacks in items for _ in range(stacks)]
+                assert len(slots) <= 27, name
+                f.put(a + 10, t, 0, f"chest[facing={f.back}]")
+                f.put(a + 10, t, -3, "barrel")
+                chest, barrel = f.pos(a + 10, t, 0), f.pos(a + 10, t, -3)
+                self.c += [f"item replace block {barrel} container.{i} with {item} {count}" for i, (item, count) in enumerate(slots)]
+                self.c.append(f"data modify block {chest} Items set from block {barrel} Items")
+                self.stock.append((chest, barrel))
 
     def machine(self):
         cx, cz, y0 = self.cx, self.cz, self.y0
@@ -223,8 +334,7 @@ class Stadium:
         for d in DIRS.values():
             c.append("summon marker %.1f %d %.1f {Tags:[arena,arena_gate,%s]}" % (cx + 14 * d[0] + 0.5, y0, cz + 14 * d[1] + 0.5, "gx" if d[0] == 0 else "gz"))
         c += ["scoreboard objectives add arena dummy", "scoreboard players set #ten arena 10"]
-        c += [f"scoreboard players set #{n} arena 0" for n in ("state", "wave", "up", "down")]
-        c += ["execute unless score #level arena matches 1..10 run scoreboard players set #level arena 1"]
+        c += [f"scoreboard players set #{n} arena 0" for n in ("state", "wave")]
 
         here = "positioned %.1f %d %.1f" % (cx + 0.5, y0, cz + 0.5)
         lever = self.pos(0, 1, 0)
@@ -233,13 +343,11 @@ class Stadium:
         rack = [
             "execute store result score #mobs arena if entity @e[tag=arena_mob]",
             f"execute store result score #in arena {here} if entity @e[type=player,gamemode=!spectator,distance=..14]",
-            f"execute if block {self.up} stone_button[powered=true] if score #up arena matches 0 if score #level arena matches ..9 run scoreboard players add #level arena 1",
-            f"execute store result score #up arena if block {self.up} stone_button[powered=true]",
-            f"execute if block {self.down} stone_button[powered=true] if score #down arena matches 0 if score #level arena matches 2.. run scoreboard players remove #level arena 1",
-            f"execute store result score #down arena if block {self.down} stone_button[powered=true]",
+            # The level is the number of switches that are on (none counts as one).
+            "scoreboard players set #level arena 0",
         ]
-        rack += [f'execute if score #level arena matches {n} run data modify block {self.level_sign} front_text.messages[2] set value "{n}"'
-                 for n in LEVELS]
+        rack += [f"execute if block {p} lever[powered=true] run scoreboard players add #level arena 1" for p in self.switches]
+        rack += ["execute if score #level arena matches 0 run scoreboard players set #level arena 1"]
         for i, p in enumerate(self.lamps):
             rack += [f"execute if score #level arena matches {i + 1}.. run setblock {p} glowstone",
                      f"execute if score #level arena matches ..{i} run setblock {p} polished_deepslate"]
@@ -260,6 +368,7 @@ class Stadium:
                     rack.append(f"execute if score #wave arena matches {code} at @e[tag=arena_spawn,tag={set_}{count}] run summon {MOBS[mob]}")
         rack += [
             "scoreboard players set #wave arena 0",
+        ] + [f"{on}1 run data modify block {chest} Items set from block {barrel} Items" for chest, barrel in self.stock] + [
             f"{on}1 at @e[tag=arena_mob] run particle large_smoke ~ ~1 ~ 0.3 0.8 0.3 0.02 40",
             f'{on}1 {here} run title @a[distance=..48] title ["Level ",{{score:{{name:"#level",objective:arena}}}}]',
             f"{on}1 run scoreboard players set #time arena 0",
@@ -284,6 +393,7 @@ class Stadium:
         ]
         # The rack: one chain under the sand, sixteen to a row, turning at the end of each.
         width = 16
+        self.fill(-8, -4, -4, 7, -3, 3, DARK)  # whatever rack was there before
         for i, command in enumerate(rack):
             row, col = divmod(i, width)
             x = -8 + (col if row % 2 == 0 else width - 1 - col)
@@ -299,15 +409,17 @@ class Stadium:
         c += ["execute %s run kill @e[type=item,distance=..45,nbt={Item:{id:\"minecraft:%s\"}}]" % (here, i)
               for i in ("torch", "red_banner", "stone_button", "oak_sign", "lantern", "lever")]
 
-    def commands(self):
-        self.shell()
-        self.gates()
-        self.trim()
-        self.booth()
-        if self.pier:
-            self.causeway()
-        self.machine()
-        return self.c
+    def commands(self, only=()):
+        """Everything, or just the named parts (the machine needs the booth's positions either way)."""
+        parts = [self.shell, self.gates, self.trim, self.booth] + [self.causeway] * bool(self.pier) + [self.shops, self.machine]
+        assert all(a in [p.__name__ for p in parts] for a in only), "parts are: " + ", ".join(p.__name__ for p in parts)
+        out = []
+        for part in parts:
+            self.c = []
+            part()
+            if not only or part.__name__ in only:
+                out += self.c
+        return out
 
 
 class Frame:
@@ -316,6 +428,7 @@ class Frame:
     def __init__(self, s, d):
         self.s, self.d, self.p = s, d, (-d[1], d[0])
         self.out, self.right, self.left = NAMES[d], NAMES[self.p], NAMES[(-self.p[0], -self.p[1])]
+        self.back = NAMES[(-d[0], -d[1])]
 
     def at(self, r, t):
         return self.d[0] * r + self.p[0] * t, self.d[1] * r + self.p[1] * t
@@ -354,13 +467,14 @@ def path():
 def main():
     from mcs import MC
     cx, cz = SITE[:2]
-    c = Stadium(*SITE).commands() + path()
+    only = [a for a in sys.argv[1:] if not a.startswith("--")]
+    c = Stadium(*SITE).commands(only) + ([] if only else path())
     assert max(map(len, c)) <= 256, "a command is too long for the game: " + max(c, key=len)
     print(f"{len(c)} commands")
     if "--dry" in sys.argv:
         return
     m = MC()
-    area = "%d %d %d %d" % (cx - 36, cz - 36, cx + 75, cz + 36)  # kept loaded while building, so it works from anywhere
+    area = "%d %d %d %d" % (cx - 56, cz - 56, cx + 75, cz + 56)  # kept loaded while building, so it works from anywhere
     m.call("run_commands", {"commands": ["forceload add " + area], "quiet": True, "stop_on_error": False})
     bad = 0
     for i in range(0, len(c), 40):
