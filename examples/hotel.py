@@ -11,7 +11,7 @@ one room bay, stairs; a corridor runs down the middle with rooms on both sides.
 
 The lift is a booth in the middle bay on every floor and the roof: jump in it to go up a
 floor, sneak to go down one (let go and sneak again for the next). Seventeen command blocks under the lobby floor move whoever does that.
-Every door closes by itself once nobody is near it. Beside every room door is a blank "Guest:" sign; a guest checks in by writing their name on it.
+Every 30 seconds, open doors with nobody near them close. Beside every room door is a blank "Guest:" sign; a guest checks in by writing their name on it.
 """
 import sys
 
@@ -250,7 +250,7 @@ def restaurant():
 
 
 def doors():
-    """Doors close by themselves once nobody is within 2.5 blocks.
+    """Every 30 seconds, open doors with nobody within 2.5 blocks close by themselves.
 
     A marker stands in every doorway, tagged with the kind of door it is; one pair of
     command blocks per kind closes the open ones that have nobody near.
@@ -264,11 +264,15 @@ def doors():
     kinds = sorted({d[3:] for d in DOORS})
     for x, y, z, *kind in DOORS:
         c.append(f"summon marker {X0+x+0.5} {y} {Z0+z+0.5} {{Tags:[hotel_door,hd{kinds.index(tuple(kind))}]}}")
-    chain = []  # `strict` matters: without it each half copies "open" back from the other
-    for i, (kind, facing, hinge) in enumerate(kinds):
+    # Once every 30 seconds, so a door is not shut in the face of whoever just opened it:
+    # the doorway markers are tagged `due` for one tick, and only then do the doors close.
+    due = "execute if score #d lift matches 600.. run "
+    chain = ["scoreboard players add #d lift 1", due + "tag @e[tag=hotel_door] add due"]
+    for i, (kind, facing, hinge) in enumerate(kinds):  # `strict` matters: without it each half copies "open" back from the other
         for dy, half in ((0, "lower"), (1, "upper")):
-            chain.append(f"execute at @e[type=marker,tag=hd{i}] unless entity @a[distance=..2.5] run fill ~ ~{dy} ~ ~ ~{dy} ~ "
+            chain.append(f"execute at @e[tag=hd{i},tag=due] unless entity @a[distance=..2.5] run fill ~ ~{dy} ~ ~ ~{dy} ~ "
                          f"{kind}_door[half={half},facing={facing},hinge={hinge}] replace {kind}_door[open=true] strict")
+    chain += ["tag @e[tag=hotel_door] remove due", due + "scoreboard players set #d lift 0"]
     for i, command in enumerate(chain):
         kind = "chain_command_block" if i else "repeating_command_block"
         put(20 + i, G - 2, 15, "%s[facing=east]{Command:'%s',auto:1b}" % (kind, command))

@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""Build the East Shore Mall: a square of shops around a garden, east of East Shore station.
+
+    make script NAME=mall                 build it (again)
+    make script NAME=mall ARGS=--dry      count the commands without running them
+    make script NAME=mall ARGS=workshop   rebuild only that part (parts: see PARTS at the end)
+
+The hotel's street turns north around the back of the station, and the mall stands on the
+far side of it, on ground levelled to the street. Inside the outer ring of shops a glass-
+roofed arcade runs all the way round, and inside that is an open garden with winding paths,
+a pond, trees and benches. There is an entrance in the middle of each side.
+
+Four big shops fill the corners and four smaller ones the east and west sides. Only one is
+fitted out: the Workshop, in the north-west. Its walls are lined with a counter of barrels,
+each holding one kind of base material, with a framed sample above it; crafting tables,
+furnaces and the other work blocks stand in the middle; the shop window shows a few pieces
+that can be taken. The "Restock" lever by the east counter refills every barrel and the
+window, from barrels hidden under the floor, and then switches itself off.
+"""
+import math
+import random
+import sys
+
+X0, Z0, G = 794, 281, 71  # north-west corner of the outer wall, and the floor block (the street's level)
+N = 60  # the outer wall runs from 0 to N on both axes
+SHOP, RING, EDGE = 12, 13, 18  # shop depth; the shop fronts; the garden's edge (pillars)
+SITE = (784, 275, 858, 345)  # the ground that is levelled: x1, z1, x2, z2
+ROAD = 787  # the centre line of the new street, running north from the hotel's
+WALL, TRIM, GLASS = "white_concrete", "gray_concrete", "glass"
+c = []
+
+
+def fill(u1, y1, v1, u2, y2, v2, block):
+    c.append(f"fill {X0+u1} {G+y1} {Z0+v1} {X0+u2} {G+y2} {Z0+v2} {block}")
+
+
+def put(u, y, v, block):
+    c.append(f"setblock {X0+u} {G+y} {Z0+v} {block}")
+
+
+def pos(u, y, v):
+    return f"{X0+u} {G+y} {Z0+v}"
+
+
+def big(x1, y1, z1, x2, y2, z2, block):
+    """A fill in world coordinates of any size: the game fills at most 32768 blocks at once."""
+    step = max(1, 32768 // ((x2 - x1 + 1) * (y2 - y1 + 1)))
+    for z in range(z1, z2 + 1, step):
+        c.append(f"fill {x1} {y1} {z} {x2} {y2} {min(z + step - 1, z2)} {block}")
+
+
+def sign(u, y, v, facing, *lines):
+    text = ",".join('"%s"' % t for t in (list(lines) + [""] * 4)[:4])
+    put(u, y, v, "oak_wall_sign[facing=%s]{front_text:{has_glowing_text:1b,messages:[%s]}}" % (facing, text))
+
+
+def sides():
+    """The four sides as functions (a, b) -> (u, v): a along the side, b in from the outer wall."""
+    return [lambda a, b: (a, b), lambda a, b: (a, N - b), lambda a, b: (b, a), lambda a, b: (N - b, a)]
+
+
+def site():
+    """Level the ground, and bring the street round the back of the station."""
+    x1, z1, x2, z2 = SITE
+    big(x1, G + 1, z1, x2, G + 42, z2, "air")
+    big(x1, G - 9, z1, x2, G - 1, z2, "dirt replace #minecraft:replaceable")
+    big(x1, G, z1, x2, G, z2, "grass_block")
+    # the street: kerbs of stone brick, a carriageway five wide, a broken white line
+    c.append(f"fill {ROAD-3} {G} {z1+2} {ROAD+3} {G} 322 stone_bricks")
+    c.append(f"fill {ROAD-2} {G} {z1+3} {ROAD+2} {G} 322 gray_concrete")
+    for z in range(z1 + 5, 320, 4):
+        c.append(f"fill {ROAD} {G} {z} {ROAD} {G} {z+1} white_concrete")
+    # the corner where it meets the hotel's street, rounded
+    for x in range(784, 792):
+        for z in range(323, 331):
+            d = math.hypot(x - 783.5, z - 322.5)
+            c.append(f"setblock {x} {G} {z} " + ("gray_concrete" if 1 <= d <= 6 else "stone_bricks" if d <= 7.3 else "grass_block"))
+    # pavement between the street and the mall, with lamps
+    c.append(f"fill {ROAD+4} {G} {Z0-2} {X0-1} {G} {Z0+N+2} stone_bricks")
+    for z in range(Z0 + 2, Z0 + N, 8):
+        if abs(z - (Z0 + N // 2)) > 4:
+            c.append(f"fill {ROAD+4} {G+1} {z} {ROAD+4} {G+3} {z} stone_brick_wall")
+            c.append(f"setblock {ROAD+4} {G+4} {z} lantern")
+
+
+def shell():
+    fill(0, 0, 0, N, 0, N, "smooth_stone")
+    fill(0, 1, 0, N, 6, N, "air")
+    for at in sides():
+        (u1, v1), (u2, v2) = at(0, 0), at(N, 0)
+        fill(u1, 1, v1, u2, 6, v2, WALL)  # outer wall
+        fill(u1, 1, v1, u2, 1, v2, TRIM)
+        (u1, v1), (u2, v2) = at(RING, RING), at(N - RING, RING)
+        fill(u1, 1, v1, u2, 5, v2, WALL)  # shop fronts
+    fill(0, 6, 0, N, 6, N, "smooth_stone")  # roof, glass over the arcade, open over the garden
+    fill(RING + 1, 6, RING + 1, N - RING - 1, 6, N - RING - 1, GLASS)
+    fill(EDGE, 6, EDGE, N - EDGE, 6, N - EDGE, "smooth_quartz")
+    fill(EDGE + 1, 6, EDGE + 1, N - EDGE - 1, 6, N - EDGE - 1, "air")
+    for at in sides():
+        (u1, v1), (u2, v2) = at(0, 0), at(N, 0)
+        fill(u1, 7, v1, u2, 7, v2, TRIM)  # parapet
+        # walls beside each entrance passage
+        for a in (27, 33):
+            (u1, v1), (u2, v2) = at(a, 1), at(a, SHOP)
+            fill(u1, 1, v1, u2, 5, v2, WALL)
+        # the entrance: through the outer wall and the shop fronts, five wide
+        for b in (0, RING):
+            (u1, v1), (u2, v2) = at(28, b), at(32, b)
+            fill(u1, 1, v1, u2, 4, v2, "air")
+        (u1, v1), (u2, v2) = at(28, 0), at(32, RING)
+        fill(u1, 0, v1, u2, 0, v2, "polished_diorite")
+        # shop windows on the arcade, a doorway three wide in the middle of each
+        for a in (14, 34):
+            (u1, v1), (u2, v2) = at(a, RING), at(a + 12, RING)
+            fill(u1, 1, v1, u2, 4, v2, GLASS)
+            (u1, v1), (u2, v2) = at(a + 5, RING), at(a + 7, RING)
+            fill(u1, 1, v1, u2, 3, v2, "air")
+        # a band of high windows in the outer wall
+        for a in (3, 35):
+            (u1, v1), (u2, v2) = at(a, 0), at(a + 22, 0)
+            fill(u1, 4, v1, u2, 5, v2, GLASS)
+        # the arcade floor, and its lamps
+        (u1, v1), (u2, v2) = at(RING + 1, RING + 1), at(N - RING - 1, EDGE - 1)
+        fill(u1, 0, v1, u2, 0, v2, "polished_diorite")
+        for a in range(16, 46, 4):
+            u, v = at(a, 16)
+            put(u, 5, v, "lantern[hanging=true]")
+        # lamps in the shops
+        for a in list(range(4, 27, 6)) + list(range(36, 59, 6)):
+            u, v = at(a, 6)
+            put(u, 5, v, "lantern[hanging=true]")
+        # the garden's edge: a kerb, and a pillar every four
+        (u1, v1), (u2, v2) = at(EDGE, EDGE), at(N - EDGE, EDGE)
+        fill(u1, 0, v1, u2, 0, v2, "polished_andesite")
+        for a in range(EDGE, N - EDGE + 1, 4):
+            u, v = at(a, EDGE)
+            fill(u, 1, v, u, 5, v, "quartz_pillar")
+    for v in (RING, N - RING):  # the big corner shops run along the north and south sides: wall them off from the side shops
+        for u in (1, N - SHOP):
+            fill(u, 1, v, u + SHOP - 1, 5, v, WALL)
+    sign(-1, 5, 30, "west", "East Shore", "Mall")
+
+
+def garden():
+    a, b = EDGE + 1, N - EDGE - 1  # 19 .. 41
+    mid = N // 2
+    fill(a, -1, a, b, -1, b, "dirt")
+    fill(a, 0, a, b, 0, b, "grass_block")
+    fill(a, 1, a, b, 12, b, "air")
+    cells = [(u, v) for u in range(a, b + 1) for v in range(a, b + 1)]
+    path, pond = set(), set()
+    for i in range(0, 201):  # two paths that wind across, crossing in the middle
+        s = i / 200
+        for pu, pv in ((mid + 5 * math.sin(2 * math.pi * s), a + (b - a) * s), (a + (b - a) * s, mid - 5 * math.sin(2 * math.pi * s))):
+            path |= {(u, v) for u, v in cells if math.hypot(u - pu, v - pv) <= 1.1}
+    for u, v in cells:
+        if math.hypot((u - 24) / 3.4, (v - 36) / 2.6) <= 1 or math.hypot((u - 37) / 2.4, (v - 23) / 2.2) <= 1:
+            pond.add((u, v))
+    pond -= path
+    for u, v in sorted(path):
+        put(u, 0, v, "dirt_path")
+    for u, v in sorted(pond):
+        put(u, -1, v, "clay")
+        put(u, 0, v, "water")
+    rng = random.Random(7)
+    for u, v in sorted(pond):
+        if rng.random() < 0.2:
+            put(u, 1, v, "lily_pad")
+    trees = [(22, 22, "cherry"), (38, 37, "cherry"), (36, 28, "birch"), (23, 30, "oak"), (33, 39, "azalea_tree"), (28, 21, "birch")]
+    for u, v, kind in trees:
+        c.append(f"place feature minecraft:{kind} {pos(u, 1, v)}")
+    taken = path | pond | {(u, v) for u, v, _ in trees}
+    plants = ["short_grass"] * 6 + ["fern", "poppy", "dandelion", "cornflower", "oxeye_daisy", "azure_bluet", "allium", "pink_tulip",
+                                    "white_tulip", "orange_tulip", "red_tulip", "lily_of_the_valley", "blue_orchid", "azalea", "flowering_azalea"]
+    for u, v in cells:
+        if (u, v) not in taken and rng.random() < 0.35:
+            c.append(f"setblock {pos(u, 1, v)} {rng.choice(plants)} keep")
+    for u, v, facing in ((mid + 3, a + 4, "west"), (mid - 4, b - 4, "east"), (a + 4, mid - 3, "south"), (b - 4, mid + 4, "north")):
+        if (u, v) not in taken:  # benches beside the paths, a lamp post by each
+            put(u, 1, v, f"spruce_stairs[facing={facing}]")
+    for u, v in ((mid - 2, mid - 2), (mid + 2, mid + 2), (a + 2, a + 2), (b - 2, b - 2), (a + 2, b - 2), (b - 2, a + 2)):
+        if (u, v) not in taken:
+            put(u, 1, v, "spruce_fence")
+            put(u, 2, v, "lantern")
+
+
+# The Workshop's stock: one barrel each, as (the sample shown above it, [(item, count, stacks), ...]).
+SMALL = {"honey_bottle", "egg", "ender_pearl", "snowball"}  # these stack to 16
+
+
+def one(item, count=64):
+    return (item, [(item, count, 27)])
+
+
+def mix(*items):
+    return (items[0], [(i, 16 if i in SMALL else 64, 27 // len(items)) for i in items])
+
+
+STOCK = [
+    # ores and metals
+    mix("coal", "charcoal", "coal_block"), one("raw_iron"), mix("iron_ingot", "iron_nugget", "iron_block"), mix("raw_copper", "copper_ingot"),
+    mix("raw_gold", "gold_ingot", "gold_nugget"), one("diamond"), one("emerald"), one("lapis_lazuli"), one("redstone"), one("quartz"),
+    one("amethyst_shard"), mix("netherite_scrap", "ancient_debris", "netherite_ingot"),
+    # stone and earth
+    one("cobblestone"), one("stone"), mix("cobbled_deepslate", "deepslate", "tuff"), mix("granite", "diorite", "andesite"),
+    mix("sand", "red_sand", "sandstone"), mix("gravel", "flint"), mix("clay_ball", "brick", "terracotta"), mix("obsidian", "crying_obsidian"),
+    mix("netherrack", "soul_sand", "basalt"), mix("blackstone", "end_stone", "calcite"), mix("glass", "glowstone_dust", "glowstone"),
+    mix("ice", "packed_ice", "snow_block"), mix("dirt", "mud", "moss_block"),
+    # wood
+    one("oak_log"), one("spruce_log"), one("birch_log"), one("dark_oak_log"), mix("jungle_log", "acacia_log"), mix("cherry_log", "mangrove_log"),
+    mix("pale_oak_log", "bamboo"), mix("crimson_stem", "warped_stem"), mix("stick", "oak_planks", "spruce_planks"),
+    # from plants and animals
+    mix("string", "cobweb"), mix("leather", "rabbit_hide"), mix("feather", "arrow"), mix("bone", "bone_meal"), one("gunpowder"),
+    mix("slime_ball", "honeycomb", "honey_bottle"), mix("white_wool", "black_wool", "gray_wool"),
+    ("red_dye", [(d + "_dye", 64, 1) for d in "white orange magenta light_blue yellow lime pink gray light_gray cyan purple blue brown green red black".split()]),
+    mix("paper", "sugar_cane", "book"), mix("wheat", "sugar", "egg"), mix("ink_sac", "glow_ink_sac", "kelp"),
+    mix("prismarine_shard", "prismarine_crystals", "sponge"), mix("nether_wart", "magma_cream", "ghast_tear"),
+    ("ender_pearl", [("ender_pearl", 16, 9), ("blaze_rod", 64, 9), ("blaze_powder", 64, 9)]),
+    # rare things
+    mix("nether_star", "heart_of_the_sea", "nautilus_shell"), mix("shulker_shell", "phantom_membrane", "dragon_breath"),
+    mix("echo_shard", "disc_fragment_5", "sculk_catalyst"), mix("breeze_rod", "heavy_core", "wind_charge"),
+    mix("turtle_scute", "armadillo_scute", "resin_clump"), mix("netherite_upgrade_smithing_template", "wither_skeleton_skull", "chorus_fruit"),
+]
+WINDOW = ["diamond", "netherite_ingot", "emerald", "nether_star", "amethyst_shard", "raw_gold", "heart_of_the_sea", "echo_shard", "heavy_core"]
+FACING = {"north": 2, "south": 3, "west": 4, "east": 5}  # an item frame's Facing, for the way it looks
+
+
+def workshop():
+    """The north-west shop: u 1..26, v 1..12, its window on the arcade at u 14..26."""
+    fill(1, 0, 1, 26, 0, SHOP, "spruce_planks")
+    fill(1, 1, 1, 26, 5, SHOP, "air")
+    for u in range(4, 27, 6):
+        put(u, 5, 6, "lantern[hanging=true]")
+    sign(20, 4, RING + 1, "south", "", "Workshop")
+    # the counter: barrels along the walls, clockwise from the door side
+    spots = [(1, v, "east") for v in range(SHOP, 0, -1)] + [(u, 1, "south") for u in range(2, 26)] + \
+            [(26, v, "west") for v in range(1, SHOP + 1) if v != 6] + [(u, SHOP, "north") for u in range(13, 1, -1)]
+    assert len(STOCK) <= len(spots)
+    c.append(f"kill @e[type=item_frame,tag=workshop,x={X0},y={G},z={Z0},dx=28,dy=6,dz=14]")
+    refill = []
+    for i, (u, v, facing) in enumerate(spots):
+        put(u, 1, v, f"barrel[facing={facing}]")
+        if i >= len(STOCK):
+            continue  # room for more
+        sample, items = STOCK[i]
+        put(u, -2, v, "barrel")
+        slots = [(item, count) for item, count, stacks in items for _ in range(stacks)]
+        c.extend(f"item replace block {pos(u, -2, v)} container.{n} with {item} {count}" for n, (item, count) in enumerate(slots))
+        refill.append(f"data modify block {pos(u, 1, v)} Items set from block {pos(u, -2, v)} Items")
+        c.append(refill[-1])
+        c.append("summon item_frame %s {Facing:%db,Fixed:1b,Invulnerable:1b,Tags:[workshop],Item:{id:%s}}" % (pos(u, 2, v), FACING[facing], sample))
+    # work blocks in the middle: one island to craft at, one to smelt at
+    for u, row in enumerate(zip(("crafting_table", "crafting_table", "stonecutter", "smithing_table", "anvil", "grindstone[face=floor]"),
+                                ("crafting_table", "crafting_table", "loom", "cartography_table", "fletching_table", "cauldron"))):
+        put(4 + u, 1, 6, row[0])
+        put(4 + u, 1, 7, row[1])
+    for u, kind in enumerate(("furnace", "furnace", "furnace", "blast_furnace", "blast_furnace", "smoker")):
+        put(13 + u, 1, 6, f"{kind}[facing=north]")
+        put(13 + u, 1, 7, f"{kind}[facing=south]")
+    # the window: a ledge inside the glass with pieces lying on it, in frames
+    ledge = [u for u in range(14, 26) if not 19 <= u <= 21]
+    shows = []
+    for u, item in zip(ledge, WINDOW):
+        put(u, 1, SHOP, "smooth_quartz")
+        shows.append("summon item_frame %s {Facing:1b,Tags:[workshop,workshop_show],Item:{id:%s}}" % (pos(u, 2, SHOP), item))
+    c.extend(shows)
+    # the Restock lever, and the chain under the floor that it runs
+    lever = pos(26, 2, 6)
+    put(26, 2, 6, "lever[face=wall,facing=west]")
+    sign(26, 3, 6, "west", "", "Restock")
+    on = f"execute if block {lever} lever[powered=true] run "
+    chain = [on + x for x in refill]
+    chain += [on + "execute as @e[tag=workshop_show] at @s run tp @s ~ -300 ~", on + "kill @e[tag=workshop_show]"] + [on + x for x in shows]
+    chain += [on + f"playsound block.barrel.close block @a {lever} 1 0.8", on + f"setblock {lever} lever[face=wall,facing=west]"]
+    width = 20
+    fill(3, -3, 3, 3 + width - 1, -2, 3 + len(chain) // width, "stone")
+    for i, command in enumerate(chain):
+        row, col = divmod(i, width)
+        u = 3 + (col if row % 2 == 0 else width - 1 - col)
+        facing = "south" if col == width - 1 else "east" if row % 2 == 0 else "west"
+        assert "'" not in command
+        put(u, -2, 3 + row, ("chain_command_block" if i else "repeating_command_block") + f"[facing={facing}]")
+        c.append("data merge block %s {%sCommand:'%s'}" % (pos(u, -2, 3 + row), "auto:1b," if i else "", command))
+    put(3, -3, 3, "redstone_block")  # power for the first block, put in last so that it notices
+    c.append("gamerule command_block_output false")
+
+
+PARTS = [site, shell, garden, workshop]
+
+
+def main():
+    from mcs import MC
+    only = [a for a in sys.argv[1:] if not a.startswith("--")]
+    assert all(a in [p.__name__ for p in PARTS] for a in only), "parts are: " + ", ".join(p.__name__ for p in PARTS)
+    for part in PARTS:
+        if not only or part.__name__ in only:
+            part()
+    assert max(map(len, c)) <= 256, "a command is too long for the game: " + max(c, key=len)
+    print(f"{len(c)} commands")
+    if "--dry" in sys.argv:
+        return
+    m = MC()
+    area = "%d %d %d %d" % SITE  # kept loaded while building, so it works from anywhere
+    m.call("run_commands", {"commands": ["forceload add " + area], "quiet": True, "stop_on_error": False})
+    bad = 0
+    for i in range(0, len(c), 40):
+        r = m.call("run_commands", {"commands": c[i:i + 40], "quiet": True, "stop_on_error": False, "timeout_ms": 1200})
+        for x in r["results"]:
+            out = str(x.get("output"))
+            if not x["success"] and not any(ok in out for ok in ("No blocks were filled", "Could not set the block", "No entity was found", "already")):
+                bad += 1
+                print("FAILED", x["command"][:100], out[:120])
+    m.call("run_commands", {"commands": ["forceload remove " + area], "quiet": True, "stop_on_error": False})
+    print("built" if not bad else f"built, with {bad} failures")
+
+
+if __name__ == "__main__":
+    main()
