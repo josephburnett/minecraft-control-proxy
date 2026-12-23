@@ -21,7 +21,7 @@ import sys
 
 X, Z, G = 184, -438, 70  # the middle of the bunker, and the ground block there (you stand on it at G + 1)
 PAD = (184, 72, -482)  # the launch pad's centre block (its top)
-SETUPS = {0: "Rocket"}  # slot (0-4, west to east on the control room's wall) -> name; the number armed is slot + 1
+SETUPS = {0: "Rocket", 1: "Volcano"}  # slot (0-4, west to east on the control room's wall) -> name; the number armed is slot + 1
 DARK, FLOOR = "deepslate_tiles", "polished_andesite"
 c = []
 
@@ -75,6 +75,11 @@ def bunker():
     fill(-7, 0, -9, 7, 0, -6, "red_sand replace air")
     for x in (-3, 3):
         put(x, 2, -1, "lantern[hanging=true]")
+    # an unseen case of barrier over the front, the sides and the roof: what comes from the range stops there
+    fill(-6, 1, -6, 6, 4, -6, "barrier")
+    for x in (-6, 6):
+        fill(x, 1, -6, x, 4, 4, "barrier")
+    fill(-6, 4, -6, 6, 4, 0, "barrier")
     # the console
     fill(-1, 0, -3, 1, 0, -3, "polished_deepslate")
     put(0, 0, -3, "red_concrete")  # the lever stands on the one red block, over its sign
@@ -102,24 +107,158 @@ def pad():
         tint = ("yellow" if i % 2 else "black") + "_concrete"
         c.extend(f"setblock {px} {y} {pz} {tint}" for px, pz in ((x + i, z - 6), (x + i, z + 6), (x - 6, z + i), (x + 6, z + i)))
     c.extend(f"setblock {x+dx} {y} {z+dz} sea_lantern" for dx in (-4, 4) for dz in (-4, 4))
-    c.append(f"fill {x-4} {y+1} {z} {x-4} {y+12} {z} iron_bars")  # a gantry beside the rocket
-    c.append(f"fill {x-3} {y+9} {z} {x-2} {y+9} {z} iron_bars")
-    c.append(f"setblock {x-4} {y+13} {z} lantern")
+    # the gantry: a scaffolding tower to climb, and a bridge to the cabin door
+    c.append(f"fill {x-4} {y+1} {z} {x-4} {y+CABIN} {z} scaffolding")
+    c.append(f"fill {x-3} {y+CABIN} {z} {x-2} {y+CABIN} {z} scaffolding")
+    c.append(f"setblock {x-4} {y+CABIN+1} {z+1} lantern")
+    c.append(f"setblock {x-4} {y+CABIN} {z+1} scaffolding")
     # The rocket: blocks shown as display entities, all standing on one spot and moved together.
     # Each is (tag, block, size x y z, offset x y z); it waits out of sight, deep under the pad.
+    # The cabin's walls are also real blocks while it stands on the pad (see CABIN_ON), with their displays hidden inside.
+    k, e = CABIN, 0.004
     parts = [
-        ("engine", "polished_blackstone", (1.4, 1, 1.4), (-0.7, 0, -0.7)), ("body", "white_concrete", (2, 9, 2), (-1, 1, -1)),
-        ("band", "red_concrete", (2.1, 1, 2.1), (-1.05, 6, -1.05)), ("nose", "red_concrete", (1.5, 1.5, 1.5), (-0.75, 10, -0.75)),
-        ("cone", "red_concrete", (0.9, 1.2, 0.9), (-0.45, 11.5, -0.45)), ("tip", "iron_block", (0.3, 1, 0.3), (-0.15, 12.7, -0.15)),
-        ("port", "light_blue_stained_glass", (0.8, 0.8, 0.1), (-0.4, 7.5, 1)),
-        ("fin1", "red_concrete", (0.3, 3, 1.2), (-0.15, 0, 1)), ("fin2", "red_concrete", (0.3, 3, 1.2), (-0.15, 0, -2.2)),
-        ("fin3", "red_concrete", (1.2, 3, 0.3), (1, 0, -0.15)), ("fin4", "red_concrete", (1.2, 3, 0.3), (-2.2, 0, -0.15)),
+        ("engine", "polished_blackstone", (2, 1, 2), (-1, 0, -1)), ("body", "white_concrete", (3, k - 1, 3), (-1.5, 1, -1.5)),
+        ("band", "red_concrete", (3.1, 1, 3.1), (-1.55, k + 2, -1.55)), ("top", "white_concrete", (3, 1, 3), (-1.5, k + 3, -1.5)),
+        ("nose", "red_concrete", (2.2, 1.5, 2.2), (-1.1, k + 4, -1.1)), ("cone", "red_concrete", (1.4, 1.3, 1.4), (-0.7, k + 5.5, -0.7)),
+        ("tip", "iron_block", (0.3, 1.2, 0.3), (-0.15, k + 6.8, -0.15)),
+        ("fin1", "red_concrete", (0.3, 3.5, 1.5), (-0.15, 0, 1.5)), ("fin2", "red_concrete", (0.3, 3.5, 1.5), (-0.15, 0, -3)),
+        ("fin3", "red_concrete", (1.5, 3.5, 0.3), (1.5, 0, -0.15)), ("fin4", "red_concrete", (1.5, 3.5, 0.3), (-3, 0, -0.15)),
+        ("door1", "birch_door[facing=east,half=lower]", (1 - 2 * e, 1, 1 - 2 * e), (-1.5 + e, k, -0.5 + e)),
+        ("door2", "birch_door[facing=east,half=upper]", (1 - 2 * e, 1, 1 - 2 * e), (-1.5 + e, k + 1, -0.5 + e)),
     ]
+    for n, (dx, dz) in enumerate(((-1.5, -1.5), (0.5, -1.5), (-1.5, 0.5), (0.5, 0.5))):
+        parts.append((f"post{n}", "white_concrete", (1 - 2 * e, 2, 1 - 2 * e), (dx + e, k, dz + e)))
+    for n, (dx, dz) in enumerate(((-0.5, -1.5), (0.5, -0.5), (-0.5, 0.5))):
+        parts.append((f"wall{n}", "white_concrete", (1 - 2 * e, 1, 1 - 2 * e), (dx + e, k, dz + e)))
+        parts.append((f"pane{n}", "glass", (1 - 2 * e, 1 - e, 1 - 2 * e), (dx + e, k + 1, dz + e)))
+    # the parachute, which is not there until the capsule comes down
+    chute = [("chute", "white_wool", (5, 0.6, 5), (-2.5, k + 12, -2.5)), ("chute2", "red_wool", (2, 0.7, 2), (-1, k + 12.1, -1))]
+    chute += [(f"line{n}", "white_wool", (0.08, 5, 0.08), (dx, k + 7, dz)) for n, (dx, dz) in enumerate(((-1.3, -1.3), (1.22, -1.3), (-1.3, 1.22), (1.22, 1.22)))]
     c.append("kill @e[type=block_display,tag=rocket]")
-    for tag, block, (sx, sy, sz), (tx, ty, tz) in parts:
-        c.append(f"summon block_display {x}.5 -50 {z}.5 {{Tags:[rocket,rocket_{tag}]}}")
-        c.append("data merge entity @e[tag=rocket_%s,limit=1] {teleport_duration:2,view_range:6f,brightness:{sky:15,block:15},block_state:\"minecraft:%s\","
-                 "transformation:[%sf,0f,0f,%sf,0f,%sf,0f,%sf,0f,0f,%sf,%sf,0f,0f,0f,1f]}" % (tag, block, sx, tx, sy, ty, sz, tz))
+    c.append("kill @e[type=block_display,tag=capsule]")
+    for tag, block, (sx, sy, sz), (tx, ty, tz) in parts + chute:
+        stage = "stage" if tag in ("engine", "body") or tag.startswith("fin") else "capsule"  # what falls away, what comes home
+        tags = f"rocket_{tag},{stage}" + ("" if (tag, block, (sx, sy, sz), (tx, ty, tz)) in chute else ",rocket")
+        c.append(f"summon block_display {x}.5 -50 {z}.5 {{Tags:[{tags}],teleport_duration:2,view_range:6f}}")
+        c.append("data merge entity @e[tag=rocket_%s,limit=1] {brightness:{sky:15,block:15},block_state:%s,"
+                 "transformation:[%sf,0f,0f,%sf,0f,%sf,0f,%sf,0f,0f,%sf,%sf,0f,0f,0f,1f]}" % (tag, state(block), sx, round(tx, 3), sy, round(ty, 3), sz, round(tz, 3)))
+    c.append("kill @e[tag=rocket_seat]")
+    c.append(SEAT_NEW)
+
+
+def state(block):
+    """A block as this version of the game stores it in an entity: door[half=upper] -> {id:"minecraft:door",properties:{half:"upper"}}."""
+    name, _, props = block.rstrip("]").partition("[")
+    props = ",".join('%s:"%s"' % tuple(kv.split("=")) for kv in props.split(",") if kv)
+    return '{id:"minecraft:%s"%s}' % (name, ",properties:{%s}" % props if props else "")
+
+
+CABIN = 7  # the cabin's floor, in blocks above the pad
+SEAT = 0.3  # a rider sits a little below what they ride; this puts their eyes at the windows
+# What the pilot rides. A pilot who leaves the game while riding takes it with them, so arming makes another if it is gone.
+SEAT_NEW = f"summon block_display {PAD[0]}.5 -50 {PAD[2]}.5 {{Tags:[rocket,rocket_seat,capsule],teleport_duration:2}}"
+CLIMB = 38 * 0.25 + 40 * 0.6 + 80 * 1.4  # how far the rocket goes up
+DOWN = 220 + int((CLIMB + CABIN) / 0.25)  # the tick at which the capsule, coming down, has its floor on the pad
+
+
+def cabin(on):
+    """The cabin's real blocks, there only while the rocket stands on the pad: a floor, walls, three windows and a door."""
+    x, y, z = PAD
+    y += CABIN
+    if not on:
+        return [f"fill {x-1} {y} {z-1} {x+1} {y+2} {z+1} air"]
+    return [f"fill {x-1} {y} {z-1} {x+1} {y+2} {z+1} white_concrete", f"fill {x} {y+1} {z} {x} {y+2} {z} air",
+            f"setblock {x} {y+2} {z-1} glass", f"setblock {x+1} {y+2} {z} glass", f"setblock {x} {y+2} {z+1} glass",
+            f"setblock {x-1} {y+1} {z} birch_door[facing=east,half=lower]", f"setblock {x-1} {y+2} {z} birch_door[facing=east,half=upper]"]
+
+
+# The volcano: its middle, the height of its foot and of its rim, and the box that is put back each time it is armed.
+VX, VZ, VB, VTOP = 215, -492, 70, 86
+BOX = (196, 60, -516, 246, 91, -452)
+DEEP = -120  # the box's untouched copy is kept this far below it
+ROCK = ["basalt"] * 4 + ["blackstone"] * 3 + ["smooth_basalt"] * 3 + ["cobbled_deepslate"]
+
+
+def lane(z):
+    """The height of the road that runs south from the volcano through the village: it drops one block in every four."""
+    return VB - 1 - max(0, z - (VZ + 14)) // 4
+
+
+def hut(x0, z0, door):
+    y = lane(z0) + 1
+    f = lambda x1, y1, z1, x2, y2, z2, b: c.append(f"fill {x0+x1} {y+y1} {z0+z1} {x0+x2} {y+y2} {z0+z2} {b}")
+    f(0, -3, 0, 4, 0, 4, "cobblestone")
+    f(0, 0, 0, 4, 0, 4, "spruce_planks")
+    f(0, 1, 0, 4, 3, 4, "oak_planks")
+    f(1, 1, 1, 3, 3, 3, "air")
+    for dx in (0, 4):
+        for dz in (0, 4):
+            f(dx, 1, dz, dx, 3, dz, "stripped_spruce_log")
+    f(-1, 4, -1, 5, 4, 5, "spruce_slab")
+    f(0, 4, 0, 4, 4, 4, "spruce_planks")
+    f(1, 5, 1, 3, 5, 3, "spruce_slab")
+    dx, facing = (4, "west") if door == "east" else (0, "east")
+    f(dx, 1, 2, dx, 1, 2, f"oak_door[facing={facing},half=lower]")
+    f(dx, 2, 2, dx, 2, 2, f"oak_door[facing={facing},half=upper]")
+    f(4 - dx, 2, 2, 4 - dx, 2, 2, "glass_pane")
+    f(2, 2, 0, 2, 2, 0, "glass_pane")
+    f(2, 2, 4, 2, 2, 4, "glass_pane")
+    f(1 if dx else 3, 1, 1, 1 if dx else 3, 1, 1, "crafting_table")
+    f(2, 1, 3, 2, 1, 3, "hay_block")
+    f(2, 3, 2, 2, 3, 2, "lantern[hanging=true]")
+
+
+def volcano():
+    import math, random
+    rnd = random.Random(7)
+    # the village's ground: terraces stepping down to the south, with a sunken road down the middle
+    for z in range(VZ + 8, -456):
+        f = lane(z)
+        c.append(f"fill {VX-10} {f-5} {z} {VX+10} {f} {z} dirt")
+        c.append(f"fill {VX-10} {f+1} {z} {VX+10} {f+1} {z} grass_block")
+        c.append(f"fill {VX-10} {f+2} {z} {VX+10} {f+14} {z} air")
+        c.append(f"fill {VX-1} {f+1} {z} {VX+1} {f+1} {z} air")
+        c.append(f"fill {VX-1} {f} {z} {VX+1} {f} {z} coarse_dirt")
+    # the cone: a skirt down to the lake bed, then rings of rock shrinking to the rim
+    for y in range(63, VTOP + 1):
+        r = 14 + (VB - y) if y < VB else 14 - (y - VB) * 10.5 / (VTOP - VB)
+        for dz in range(-int(r), int(r) + 1):
+            w = int(math.sqrt(r * r - dz * dz))
+            if y < VB:
+                c.append(f"fill {VX-w} {y} {VZ+dz} {VX+w} {y} {VZ+dz} basalt replace #minecraft:replaceable")
+                continue
+            x = -w
+            while x <= w:
+                n = min(rnd.randint(1, 4), w - x + 1)
+                rock = "smooth_basalt" if y >= VTOP - 3 else rnd.choice(ROCK)
+                c.append(f"fill {VX+x} {y} {VZ+dz} {VX+x+n-1} {y} {VZ+dz} {rock}")
+                x += n
+    c.append(f"fill {VX-2} {VTOP-3} {VZ-2} {VX+2} {VTOP+6} {VZ+2} air")  # the crater
+    c.append(f"fill {VX-1} {VTOP-3} {VZ-2} {VX+1} {VTOP+6} {VZ+2} air")
+    c.extend(f"fill {VX+dx} {VTOP-3} {VZ+dz} {VX+dx} {VTOP} {VZ+dz} smooth_basalt" for dx in (-2, 2) for dz in (-2, 2))
+    c.append(f"fill {VX-2} {VTOP-4} {VZ-2} {VX+2} {VTOP-4} {VZ+2} magma_block")
+    # the village
+    for x0, z0, door in ((VX - 7, VZ + 17, "east"), (VX + 3, VZ + 19, "west"), (VX - 7, VZ + 24, "east"), (VX + 3, VZ + 26, "west")):
+        hut(x0, z0, door)
+    for x, z, block in ((VX - 4, VZ + 31, "hay_block"), (VX - 5, VZ + 31, "hay_block"), (VX - 4, VZ + 32, "hay_block"), (VX + 3, VZ + 33, "oak_fence"),
+                        (VX + 4, VZ + 33, "oak_fence"), (VX + 5, VZ + 33, "oak_fence"), (VX - 3, VZ + 22, "oak_fence"), (VX + 3, VZ + 17, "poppy"),
+                        (VX + 5, VZ + 16, "dandelion"), (VX - 8, VZ + 23, "poppy"), (VX + 8, VZ + 25, "cornflower"), (VX - 3, VZ + 30, "oxeye_daisy")):
+        c.append(f"setblock {x} {lane(z)+2} {z} {block}")
+    c.append(f"setblock {VX-3} {lane(VZ+22)+3} {VZ+22} lantern")
+    c.append(f"setblock {VX+3} {lane(VZ+33)+3} {VZ+33} lantern")
+    # keep a copy of all of it deep underground, to put back each time the volcano is armed
+    c.append(f"kill @e[type=item,{BOXSEL}]")
+    c.extend(copy(DEEP, 0))
+
+
+BOXSEL = f"x={BOX[0]},y={BOX[1]},z={BOX[2]},dx={BOX[3]-BOX[0]},dy={BOX[4]-BOX[1]+20},dz={BOX[5]-BOX[2]}"
+
+
+def copy(to, back):
+    """Commands that copy the volcano's box, eight layers at a time: down to its store (to=DEEP) or back (back=DEEP)."""
+    x1, y1, z1, x2, y2, z2 = BOX
+    assert (x2 - x1 + 1) * (z2 - z1 + 1) * 8 <= 32768
+    return [f"clone {x1} {y+back} {z1} {x2} {min(y+7, y2)+back} {z2} {x1} {y+to} {z1}" for y in range(y1, y2 + 1, 8)]
 
 
 def machine():
@@ -130,60 +269,138 @@ def machine():
     s = {slot: pos(*lever(slot)) for slot in range(5)}
     here = f"positioned {X} {G} {Z}"
     fly = "execute if score #fly range matches "
+    vol = "execute if score #vol range matches "
     is_ = "execute if score #armed range matches "
+    set_ = "execute if score #setup range matches "
+    idle = "if score #busy range matches 0 "
     off = "lever[face=wall,facing=south]"
-    chain = []
-    for slot in SETUPS:  # a setup lever on, with nothing armed and nothing flying: set it up; any other lever goes off
-        chain.append(f"execute if block {s[slot]} lever[powered=true] if score #armed range matches 0 if score #fly range matches 0 run scoreboard players set #setup range {slot + 1}")
+    top = f"{VX}.5 {VTOP+1} {VZ}.5"
+    hear = f"execute positioned {VX} {VB} {VZ} as @a[distance=..250] at @s run playsound "
+    crater = f"{VX-2} {VTOP-3} {VZ-2} {VX+2} {VTOP-1} {VZ+2}"
+    rim = f"{VX-5} {VTOP-1} {VZ-5} {VX+5} {VTOP} {VZ+5}"
+    spout = f"{VX-3} {VTOP-3} {VZ-3} {VX+3} {VTOP+1} {VZ+3}"
+    vent = f"{VX-1} {VB+6} {VZ+10} {VX+1} {VB+6} {VZ+10}"
+    bomb = f'summon falling_block {top} {{BlockState:{{id:"minecraft:magma_block"}},Time:1,DropItem:0b,Tags:[bomb,new%s]}}'
+    throw = "execute as @e[tag=new%s] store result entity @s Motion[%d] double 0.01 run random value %s"
+    chain = ["scoreboard players operation #busy range = #fly range", "scoreboard players operation #busy range += #vol range"]
+    for slot in SETUPS:  # a setup lever on, with nothing armed and nothing going on: set it up; any other lever goes off
+        chain.append(f"execute if block {s[slot]} lever[powered=true] if score #armed range matches 0 {idle}run scoreboard players set #setup range {slot + 1}")
     for slot in range(5):
-        chain.append(f"execute if score #setup range matches 1.. unless score #setup range matches {slot + 1} run setblock {s[slot]} {off}")
-    chain += [
-        # setup 1: the rocket comes back to the pad
-        f"execute if score #setup range matches 1 run tp @e[tag=rocket] {home}",
-        "execute if score #setup range matches 1.. run scoreboard players operation #armed range = #setup range",
-        "scoreboard players set #setup range 0",
-        # its lever turned off again before firing: take it away
-        f"{is_}1 if score #fly range matches 0 unless block {s[0]} lever[powered=true] run tp @e[tag=rocket] {away}",
-        f"{is_}1 if score #fly range matches 0 unless block {s[0]} lever[powered=true] run scoreboard players set #armed range 0",
-        # the bunker's light and sign
-        f"{is_}1.. run setblock {light} sea_lantern",
-        f"{is_}0 run setblock {light} polished_deepslate",
-        f'{is_}0 run data modify block {armed} front_text.messages[1] set value "nothing"',
-    ]
+        chain.append(f"{set_}1.. unless score #setup range matches {slot + 1} run setblock {s[slot]} {off}")
+    # setup 1: the rocket comes back to the pad, with its cabin
+    chain += [f"{set_}1 unless entity @e[tag=rocket_seat] run {SEAT_NEW}", f"{set_}1 run tp @e[tag=rocket] {home}", f"{set_}1 run tp @e[tag=rocket_seat] {x}.5 {y+1+CABIN+SEAT} {z}.5"]
+    chain += [f"{set_}1 run {q}" for q in cabin(True)]
+    # setup 2: the volcano and its village are put back as they were, and the crater fills and glows
+    chain += [f"{set_}2 run kill @e[type=item,{BOXSEL}]", f"{set_}2 run kill @e[type=falling_block,{BOXSEL}]"]
+    chain += [f"{set_}2 run {q}" for q in copy(0, DEEP)]
+    chain += [f"{set_}2 run fill {crater} lava replace air", f"{set_}2 run fill {rim} magma_block replace smooth_basalt"]
+    chain += [f"{set_}1.. run scoreboard players operation #armed range = #setup range", "scoreboard players set #setup range 0"]
+    # a setup's lever turned off again before firing: take it away
+    gone = f"{is_}%d {idle}unless block %s lever[powered=true] run "
+    chain += [gone % (1, s[0]) + f"tp @e[tag=rocket] {away}", gone % (1, s[0]) + f"tp @e[tag=capsule] {away}"] + [gone % (1, s[0]) + q for q in cabin(False)]
+    chain += [gone % (2, s[1]) + f"fill {crater} air replace lava", gone % (2, s[1]) + f"fill {rim} smooth_basalt replace magma_block"]
+    chain += [gone % (n + 1, s[n]) + "scoreboard players set #armed range 0" for n in SETUPS]
+    # the bunker's light and sign
+    chain += [f"{is_}1.. run setblock {light} sea_lantern", f"{is_}0 run setblock {light} polished_deepslate",
+              f'{is_}0 run data modify block {armed} front_text.messages[1] set value "nothing"']
     chain += [f'{is_}{slot + 1} run data modify block {armed} front_text.messages[1] set value "{name}"' for slot, name in SETUPS.items()]
     chain += [
         # FIRE: with nothing armed it just clicks back
-        f"{is_}0 if score #fly range matches 0 run setblock {fire} lever[face=floor,facing=north]",
-        f"{is_}1 if score #fly range matches 0 if block {fire} lever[powered=true] run scoreboard players set #fly range 1",
-        # the rocket's flight, by the tick: 3, 2, 1, liftoff, faster, faster, gone
+        f"{is_}0 {idle}run setblock {fire} lever[face=floor,facing=north]",
+        f"{is_}1 {idle}if block {fire} lever[powered=true] run scoreboard players set #fly range 1",
+        f"{is_}2 {idle}if block {fire} lever[powered=true] run scoreboard players set #vol range 1",
+        # the rocket's flight, by the tick: 3, 2, 1, liftoff, faster, faster, gone. Whoever is in the cabin rides it.
         f"{fly}1.. run scoreboard players add #fly range 1",
         f'{fly}2 {here} run title @a[distance=..120] title "3"',
         f'{fly}22 {here} run title @a[distance=..120] title "2"',
         f'{fly}42 {here} run title @a[distance=..120] title "1"',
         f'{fly}62 {here} run title @a[distance=..120] title {{text:"Liftoff",color:"gold"}}',
         f"{fly}42..130 at @e[tag=rocket_engine] run particle campfire_cosy_smoke ~ ~ ~ 1.2 0.3 1.2 0.02 8 force",
-        f"{fly}42.. at @e[tag=rocket_engine] run particle flame ~ ~-0.8 ~ 0.4 0.7 0.4 0.02 40 force",
+        f"{fly}42..219 at @e[tag=rocket_engine] run particle flame ~ ~-0.8 ~ 0.4 0.7 0.4 0.02 40 force",
         f"{fly}62 as @a[distance=..300] at @s run playsound entity.generic.explode master @s ~ ~ ~ 1 0.5",
+        f"{fly}62 run tag @a[x={x},y={y+1+CABIN},z={z},dx=0,dy=1,dz=0,limit=1] add rider",
+        f"{fly}62 run ride @a[tag=rider,limit=1] mount @e[tag=rocket_seat,limit=1]",
+    ] + [f"{fly}62 run {q}" for q in cabin(False)] + [
+        f"{fly}62..{DOWN} run effect give @a[tag=rider] slow_falling 30 0 true",  # in case the pilot gets out
         f"{fly}62..99 as @e[tag=rocket] at @s run tp @s ~ ~0.25 ~",
         f"{fly}100..139 as @e[tag=rocket] at @s run tp @s ~ ~0.6 ~",
         f"{fly}140..219 as @e[tag=rocket] at @s run tp @s ~ ~1.4 ~",
-        f"{fly}220 at @e[tag=rocket_engine] run particle explosion_emitter ~ ~6 ~ 5 5 5 0 14 force",
-        f"{fly}220 at @e[tag=rocket_engine] run particle firework ~ ~6 ~ 6 6 6 0.4 600 force",
-        f"{fly}220 as @a[distance=..300] at @s run playsound entity.generic.explode master @s ~ ~ ~ 1 0.6",
+        # at the top the lower stage bursts and falls away; the capsule opens its parachute and comes back down to the pad
+        f"{fly}220 at @e[tag=rocket_engine] run particle explosion_emitter ~ ~3 ~ 2 3 2 0 8 force",
+        f"{fly}220 at @e[tag=rocket_engine] run particle firework ~ ~3 ~ 3 4 3 0.3 400 force",
         f"{fly}220 as @a[distance=..300] at @s run playsound entity.firework_rocket.large_blast_far master @s ~ ~ ~ 1 0.8",
-        f"{fly}220 run tp @e[tag=rocket] {away}",
-        f"{fly}220 run setblock {s[0]} {off}",
-        f"{fly}220 run setblock {fire} lever[face=floor,facing=north]",
-        f"{fly}220 run scoreboard players set #armed range 0",
-        f"{fly}220.. run scoreboard players set #fly range 0",
+        f"{fly}220 at @e[tag=rocket_engine] run tp @e[tag=capsule,tag=!rocket] ~ ~ ~",
+        f"{fly}220 run tp @e[tag=stage] {away}",
+        f"{fly}221..{DOWN} as @e[tag=capsule] at @s run tp @s ~ ~-0.25 ~",
+        f"{fly}{DOWN} run ride @a[tag=rider,limit=1] dismount",
+        f"{fly}{DOWN} run tag @a remove rider",
+        f"{fly}{DOWN + 60} run tp @e[tag=capsule] {away}",  # the capsule stands on the pad for a moment, then is cleared away
+        f"{fly}{DOWN + 60} run setblock {s[0]} {off}",
+        f"{fly}{DOWN + 60} run setblock {fire} lever[face=floor,facing=north]",
+        f"{fly}{DOWN + 60} run scoreboard players set #armed range 0",
+        f"{fly}{DOWN + 60}.. run scoreboard players set #fly range 0",
+        # the volcano, armed and waiting: a glow and a wisp of smoke over the crater
+        f"{is_}2 run particle dust{{color:[1.0,0.35,0.0],scale:4}} {top} 1.5 0.5 1.5 0 5 force",
+        f"{is_}2 run particle campfire_cosy_smoke {top} 0.8 0.3 0.8 0.01 1 force",
+        f"{is_}2 run particle lava {top} 1 0.1 1 0 1 force",
+        # the eruption, by the tick: a rumble, a blast, lava over the rim for two minutes, bombs most of that time
+        f"{vol}1.. run scoreboard players add #vol range 1",
+        "scoreboard players operation #m range = #vol range",
+        "scoreboard players operation #m range %= #c20 range",
+        "scoreboard players operation #n range = #vol range",
+        "scoreboard players operation #n range %= #c80 range",
+        f"{vol}2 run {hear}entity.lightning_bolt.thunder master @s ~ ~ ~ 1 0.5",
+        f"{vol}2..60 run particle large_smoke {top} 1.5 1 1.5 0.05 15 force",
+        f"{vol}60 run fill {VX-3} {VTOP+1} {VZ-3} {VX+3} {VTOP+1} {VZ+3} lava replace air",
+        f"{vol}60 run particle explosion_emitter {top} 3 3 3 0 10 force",
+        # a vent opens low on the south side, so the village gets its lava sooner
+        f"{vol}200 run fill {vent} lava",
+        f"{vol}200 run particle explosion_emitter {VX}.5 {VB+7} {VZ+11}.5 1 1 1 0 4 force",
+        f"{vol}200 run {hear}entity.generic.explode master @s ~ ~ ~ 1 0.7",
+        f"{vol}60.. if score #n range matches 0 run {hear}entity.generic.explode master @s ~ ~ ~ 1 0.5",
+        f"{vol}60.. if score #n range matches 40 run {hear}entity.lightning_bolt.thunder master @s ~ ~ ~ 0.7 0.5",
+        f"{vol}60.. run particle campfire_signal_smoke {VX}.5 {VTOP+4} {VZ}.5 1.5 2 1.5 0.06 4 force",
+        f"{vol}60.. run particle large_smoke {VX}.5 {VTOP+2} {VZ}.5 2 1 2 0.1 20 force",
+        f"{vol}60.. run particle lava {VX}.5 {VTOP+2} {VZ}.5 2 1 2 0 8 force",
+        f"{vol}60.. run particle flame {VX}.5 {VTOP+2} {VZ}.5 1 1 1 0.3 20 force",
+        f"{vol}60.. run particle white_ash {VX}.5 {VTOP} {VZ}.5 20 10 20 0 30 force",
+        f"{vol}80..1900 if score #m range matches 0 run " + bomb % "",
+        f"{vol}80..1900 if score #n range matches 30 run " + bomb % ",south",  # one in five is thrown at the village
+        throw % (",tag=!south", 0, "-20..60"), throw % (",tag=!south", 2, "-50..60"),
+        throw % (",tag=south", 0, "-22..22"), throw % (",tag=south", 2, "40..80"), throw % ("", 1, "95..125"),
+        "tag @e[tag=new] remove new",
+        # a bomb bursts where it comes down
+        "scoreboard players add @e[tag=bomb] range 1",
+        "execute as @e[tag=bomb,scores={range=12..}] at @s unless block ~ ~-1 ~ air run tag @s add hit",
+        "execute as @e[tag=bomb,scores={range=12..}] at @s unless block ~ ~-2 ~ air run tag @s add hit",
+        "execute at @e[tag=hit] run summon fireball ~ ~ ~ {ExplosionPower:2b,Motion:[0.0,-1.0,0.0]}",
+        "tag @e[tag=hit] remove bomb",
+        "tag @e[tag=hit] remove hit",
+        "execute at @e[tag=bomb] run particle flame ~ ~ ~ 0.2 0.2 0.2 0.01 3 force",
+        "execute at @e[tag=bomb] run particle large_smoke ~ ~ ~ 0.1 0.1 0.1 0.01 1 force",
+        # it dies down: the lava stops rising and drains away; what it did stays until the volcano is armed again
+        f"{vol}2400 run fill {spout} air replace lava",
+        f"{vol}2400 run fill {vent} air replace lava",
+        f"{vol}2400 run fill {rim} smooth_basalt replace magma_block",
+        f"{vol}2400 run setblock {s[1]} {off}",
+        f"{vol}2400 run setblock {fire} lever[face=floor,facing=north]",
+        f"{vol}2400 run scoreboard players set #armed range 0",
+        f"{vol}2400.. run scoreboard players set #vol range 0",
     ]
     c.append("scoreboard objectives add range dummy")
-    c.extend(f"scoreboard players set #{n} range 0" for n in ("armed", "fly", "setup"))
+    c.extend(f"scoreboard players set #{n} range 0" for n in ("armed", "fly", "vol", "setup", "busy"))
+    c.extend(f"scoreboard players set #c{n} range {n}" for n in (20, 80))
     width = 12
-    fill(-6, -8, -15, -6 + width - 1, -6, -11, "deepslate")
+    rows = -(-len(chain) // width)
+    fill(-6, -8, -10 - rows - 1, -6 + width, -6, -10, "deepslate")
+    fill(-7, -8, -9, 5, -3, -9, "deepslate_bricks")  # the control room's wall again, in front of the blocks
+    for slot in range(5):
+        lx, ly, lz = lever(slot)
+        put(lx, ly, lz, "lever[face=wall,facing=south]")
+        sign(lx, ly + 1, lz, "south", str(slot + 1), SETUPS.get(slot, "spare"))
     for i, command in enumerate(chain):
         row, col = divmod(i, width)
-        assert row < 5 and "'" not in command
+        assert "'" not in command
         px = -6 + (col if row % 2 == 0 else width - 1 - col)
         facing = "north" if col == width - 1 else "east" if row % 2 == 0 else "west"
         put(px, -7, -11 - row, ("chain_command_block" if i else "repeating_command_block") + f"[facing={facing}]")
@@ -192,7 +409,7 @@ def machine():
     c.append("gamerule command_block_output false")
 
 
-PARTS = [bunker, pad, machine]
+PARTS = [bunker, pad, volcano, machine]
 
 
 def main():
@@ -207,7 +424,7 @@ def main():
     if "--dry" in sys.argv:
         return
     m = MC()
-    area = f"{X-20} {PAD[2]-12} {X+20} {Z+12}"  # kept loaded while building, so it works from anywhere
+    area = f"{X-20} {BOX[2]} {BOX[3]} {Z+12}"  # kept loaded while building, so it works from anywhere
     m.call("run_commands", {"commands": ["forceload add " + area], "quiet": True, "stop_on_error": False})
     bad = 0
     for i in range(0, len(c), 40):

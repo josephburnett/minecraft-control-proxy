@@ -51,7 +51,7 @@ The Makefile also has `make build`, `make test`, `make lint`, `make clean` and `
 involved: `control_room` builds a control room whose levers switch world features such as the mob guard (hostile mobs die near anyone wearing a diamond helmet), `house` builds a house,
 `hotel` builds a three-storey hotel with a lift, a roof restaurant and a pool,
 `cat_machine` builds a basement machine that turns every mob in the house yard into a cat,
-`bunker` builds a test range in the Badlands: an observation bunker with one FIRE lever, a control room of setup levers, and a rocket on a pad,
+`bunker` builds a test range in the Badlands: an observation bunker with one FIRE lever, a control room of setup levers, a rocket you can ride and a volcano that buries a village,
 `mall` builds a shopping mall around a garden, with a workshop whose stock a lever refills,
 `stadium` builds a battle arena that shuts its gates and summons a wave of mobs at a chosen level,
 `railway` builds an elevated minecart railway whose stations hand out and collect carts by themselves. They call the same
