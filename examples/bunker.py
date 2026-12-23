@@ -118,7 +118,7 @@ def pad():
     c.append("kill @e[type=block_display,tag=rocket]")
     for tag, block, (sx, sy, sz), (tx, ty, tz) in parts:
         c.append(f"summon block_display {x}.5 -50 {z}.5 {{Tags:[rocket,rocket_{tag}]}}")
-        c.append("data merge entity @e[tag=rocket_%s,limit=1] {teleport_duration:2,view_range:6f,brightness:{sky:15,block:15},block_state:"minecraft:%s","
+        c.append("data merge entity @e[tag=rocket_%s,limit=1] {teleport_duration:2,view_range:6f,brightness:{sky:15,block:15},block_state:\"minecraft:%s\","
                  "transformation:[%sf,0f,0f,%sf,0f,%sf,0f,%sf,0f,0f,%sf,%sf,0f,0f,0f,1f]}" % (tag, block, sx, tx, sy, ty, sz, tz))
 
 
