@@ -326,14 +326,14 @@ PETS = [
     ("polar_bear_spawn_egg", eggs("polar_bear", "bat", "strider", "trader_llama", "happy_ghast", "tadpole")),
     ("tropical_fish_spawn_egg", eggs("cod", "salmon", "tropical_fish", "pufferfish", "squid", "glow_squid", "dolphin", "nautilus") +
      [(b + "_bucket", 1, 2) for b in ("tropical_fish", "axolotl", "cod", "salmon", "pufferfish", "tadpole")]),
-    ("lead", [("lead", 64, 3), ("name_tag", 64, 3), ("saddle", 1, 6), ("bone", 64, 2), ("bucket", 16, 2), ("water_bucket", 1, 4), ("shears", 1, 2)]),
-    ("wheat", [(f, 64, 2) for f in ("wheat", "carrot", "wheat_seeds", "hay_block", "cod", "salmon", "sweet_berries", "bamboo", "golden_carrot",
-                                    "apple", "dandelion", "beetroot")]),
+    ("lead", [("lead", 64, 3), ("name_tag", 64, 3), ("saddle", 1, 6), ("bucket", 16, 2), ("water_bucket", 1, 4), ("shears", 1, 2)]),
+    # taming first: bones for wolves, raw fish for cats and ocelots; then feed
+    ("bone", [(f, 64, 3) for f in ("bone", "cod", "salmon")] +
+     [(f, 64, 2) for f in ("wheat", "carrot", "wheat_seeds", "hay_block", "sweet_berries", "bamboo", "golden_carrot", "apple", "dandelion")]),
 ]
-BIG = [("cow", 55, 3), ("sheep", 57, 4), ("sheep", 55, 8), ("pig", 57, 9), ("horse", 56, 6), ("llama", 58, 11), ("donkey", 54, 11)]
-# No cats or foxes in with these: they hunt rabbits and chickens. No frogs or goats: they jump the fence.
-SMALL = [("rabbit", 46, 2), ("rabbit", 48, 3), ("rabbit", 50, 4), ("rabbit", 47, 5), ("chicken", 49, 2), ("chicken", 50, 5), ("chicken", 46, 4),
-         ("armadillo", 48, 5), ("armadillo", 51, 2)]
+# Few animals and wide pens. No cats or foxes with the small ones: they hunt rabbits and chickens. No frogs or goats: they jump the fence.
+BIG = [("cow", 55, 3), ("sheep", 57, 8), ("pig", 52, 10), ("horse", 53, 5)]
+SMALL = [("rabbit", 43, 3), ("rabbit", 46, 6), ("chicken", 45, 2), ("armadillo", 44, 6)]
 
 
 def petstore():
@@ -346,20 +346,20 @@ def petstore():
     for u in range(36, 59, 6):
         put(u, 5, 6, "lantern[hanging=true]")
     sign(40, 4, RING + 1, "south", "", "Pet Store")
-    # the pens: big animals at the east end, small ones beside them, a gate into each from the aisle
-    fill(53, 0, 1, 59, 0, SHOP, "grass_block")
-    fill(52, 1, 1, 52, 1, SHOP, "oak_fence")
-    put(52, 1, 10, "oak_fence_gate[facing=east]")
-    fill(45, 0, 1, 51, 0, 6, "moss_block")
-    fill(44, 1, 7, 51, 1, 7, "birch_fence")
-    fill(44, 1, 1, 44, 1, 6, "birch_fence")
-    put(48, 1, 7, "birch_fence_gate[facing=south]")
-    for u, v, text in ((51, 9, "Big"), (46, 8, "Small")):
-        put(u, 1, v, 'oak_sign[rotation=%d]{front_text:{has_glowing_text:1b,messages:["","%s","",""]}}' % (4 if text == "Big" else 0, text))
+    # the pens: big animals have the whole east end, small ones the middle; a gate into each from the aisle
+    fill(49, 0, 1, 59, 0, SHOP, "grass_block")
+    fill(48, 1, 1, 48, 1, SHOP, "oak_fence")
+    put(48, 1, 10, "oak_fence_gate[facing=east]")
+    fill(42, 0, 1, 47, 0, 8, "moss_block")
+    fill(41, 1, 9, 47, 1, 9, "birch_fence")
+    fill(41, 1, 1, 41, 1, 8, "birch_fence")
+    put(44, 1, 9, "birch_fence_gate[facing=south]")
+    for u, v, turn, text in ((48, 9, 4, "Big"), (45, 9, 0, "Small")):  # each sign stands on its fence
+        put(u, 2, v, 'oak_sign[rotation=%d]{front_text:{has_glowing_text:1b,messages:["","%s","",""]}}' % (turn, text))
     for v in (2, 5):
         put(58, 1, v, "hay_block")
     put(59, 1, 12, "water_cauldron[level=3]")
-    put(48, 1, 1, "water_cauldron[level=3]")  # nothing stands beside a fence: an animal would step up on it and over
+    put(44, 1, 1, "water_cauldron[level=3]")  # nothing stands beside a fence: an animal would step up on it and over
     for kind, u, v in BIG + SMALL:
         c.append(f"summon {kind} {X0+u}.5 {G+1} {Z0+v}.5")
         c.append(f"execute positioned {X0+u}.5 {G+1} {Z0+v}.5 run tag @e[type={kind},distance=..1.5,limit=1,sort=nearest,tag=!petstore] add petstore")
@@ -391,18 +391,19 @@ def petstore():
         refill.append(f"data modify block {pos(u, 1, 1)} Items set from block {pos(u, -2, 1)} Items")
         c.append(refill[-1])
         c.append("summon item_frame %s {Facing:3b,Fixed:1b,Invulnerable:1b,Tags:[petstore_label],Item:{id:%s}}" % (pos(u, 2, 1), sample))
-    fill(36, 1, 5, 41, 1, 5, "smooth_quartz")
+    fill(36, 1, 5, 39, 1, 5, "smooth_quartz")
     put(36, 2, 5, "lantern")
-    put(39, 2, 5, "bell[attachment=floor,facing=north]")
-    put(41, 2, 5, "potted_fern")
+    put(38, 2, 5, "bell[attachment=floor,facing=north]")
+    put(39, 2, 5, "potted_fern")
     c.append("summon villager %d.5 %d %d.5 {NoAI:1b,Invulnerable:1b,Silent:1b,PersistenceRequired:1b,Tags:[petstore],Rotation:[0f,0f],"
              'VillagerData:{profession:"minecraft:shepherd",level:2,type:"minecraft:plains"}}' % (X0 + 38, G + 1, Z0 + 4))
-    for u, v, y in ((43, 8, 1), (43, 8, 2), (42, 8, 1), (34, 8, 1)):
+    for u, v, y in ((34, 8, 1), (34, 8, 2), (34, 7, 1)):
         put(u, y, v, "hay_block")
     lever = pos(34, 2, 3)
     put(34, 2, 3, "lever[face=wall,facing=east]")
     sign(34, 3, 3, "east", "", "Restock")
     on = f"execute if block {lever} lever[powered=true] run "
+    c.append(f"kill @e[type=item,{box}]")  # what a rebuild knocked off: the old bell, the old signs
     rack(36, 3, 12, [on + x for x in refill] + [on + f"playsound block.barrel.close block @a {lever} 1 0.8", on + f"setblock {lever} lever[face=wall,facing=east]"])
 
 
