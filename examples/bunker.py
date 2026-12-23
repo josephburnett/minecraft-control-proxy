@@ -323,7 +323,8 @@ def machine():
         f"{fly}62 run tag @a[x={x},y={y+1+CABIN},z={z},dx=0,dy=1,dz=0,limit=1] add rider",
         f"{fly}62 run ride @a[tag=rider,limit=1] mount @e[tag=rocket_seat,limit=1]",
     ] + [f"{fly}62 run {q}" for q in cabin(False)] + [
-        f"{fly}62..{DOWN} run effect give @a[tag=rider] slow_falling 30 0 true",  # in case the pilot gets out
+        # the cabin's floor in flight is only for show, so a pilot who gets up is sat straight back down
+        f"{fly}63..{DOWN - 1} run ride @a[tag=rider,limit=1] mount @e[tag=rocket_seat,limit=1]",
         f"{fly}62..99 as @e[tag=rocket] at @s run tp @s ~ ~0.25 ~",
         f"{fly}100..139 as @e[tag=rocket] at @s run tp @s ~ ~0.6 ~",
         f"{fly}140..219 as @e[tag=rocket] at @s run tp @s ~ ~1.4 ~",
