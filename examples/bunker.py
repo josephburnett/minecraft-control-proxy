@@ -139,7 +139,7 @@ def pad():
     for tag, block, (sx, sy, sz), (tx, ty, tz) in parts + chute:
         stage = "stage" if tag in ("engine", "body") or tag.startswith("fin") else "capsule"  # what falls away, what comes home
         tags = f"rocket_{tag},{stage}" + ("" if (tag, block, (sx, sy, sz), (tx, ty, tz)) in chute else ",rocket")
-        c.append(f"summon block_display {x}.5 -50 {z}.5 {{Tags:[{tags}],teleport_duration:2,view_range:6f}}")
+        c.append(f"summon block_display {x+0.5} -50 {z+0.5} {{Tags:[{tags}],teleport_duration:2,view_range:6f}}")
         c.append("data merge entity @e[tag=rocket_%s,limit=1] {brightness:{sky:15,block:15},block_state:%s,"
                  "transformation:[%sf,0f,0f,%sf,0f,%sf,0f,%sf,0f,0f,%sf,%sf,0f,0f,0f,1f]}" % (tag, state(block), sx, round(tx, 3), sy, round(ty, 3), sz, round(tz, 3)))
     c.append("kill @e[tag=rocket_seat]")
@@ -156,7 +156,7 @@ def state(block):
 CABIN = 7  # the cabin's floor, in blocks above the pad
 SEAT = 0.3  # a rider sits a little below what they ride; this puts their eyes at the windows
 # What the pilot rides. A pilot who leaves the game while riding takes it with them, so arming makes another if it is gone.
-SEAT_NEW = f"summon block_display {PAD[0]}.5 -50 {PAD[2]}.5 {{Tags:[rocket,rocket_seat,capsule],teleport_duration:2}}"
+SEAT_NEW = f"summon block_display {PAD[0]+0.5} -50 {PAD[2]+0.5} {{Tags:[rocket,rocket_seat,capsule],teleport_duration:2}}"
 CLIMB = 38 * 0.25 + 40 * 0.6 + 80 * 1.4  # how far the rocket goes up
 DOWN = 220 + int((CLIMB + CABIN) / 0.25)  # the tick at which the capsule, coming down, has its floor on the pad
 
@@ -264,7 +264,7 @@ def copy(to, back):
 def machine():
     """The command blocks: one chain behind the control room's north wall, running every tick."""
     x, y, z = PAD
-    home, away = f"{x}.5 {y+1} {z}.5", f"{x}.5 -50 {z}.5"
+    home, away = f"{x+0.5} {y+1} {z+0.5}", f"{x+0.5} -50 {z+0.5}"
     fire, light, armed = pos(*FIRE), pos(*LIGHT), pos(*ARMED)
     s = {slot: pos(*lever(slot)) for slot in range(5)}
     here = f"positioned {X} {G} {Z}"
@@ -274,7 +274,7 @@ def machine():
     set_ = "execute if score #setup range matches "
     idle = "if score #busy range matches 0 "
     off = "lever[face=wall,facing=south]"
-    top = f"{VX}.5 {VTOP+1} {VZ}.5"
+    top = f"{VX+0.5} {VTOP+1} {VZ+0.5}"
     hear = f"execute positioned {VX} {VB} {VZ} as @a[distance=..250] at @s run playsound "
     crater = f"{VX-2} {VTOP-3} {VZ-2} {VX+2} {VTOP-1} {VZ+2}"
     rim = f"{VX-5} {VTOP-1} {VZ-5} {VX+5} {VTOP} {VZ+5}"
@@ -288,7 +288,7 @@ def machine():
     for slot in range(5):
         chain.append(f"{set_}1.. unless score #setup range matches {slot + 1} run setblock {s[slot]} {off}")
     # setup 1: the rocket comes back to the pad, with its cabin
-    chain += [f"{set_}1 unless entity @e[tag=rocket_seat] run {SEAT_NEW}", f"{set_}1 run tp @e[tag=rocket] {home}", f"{set_}1 run tp @e[tag=rocket_seat] {x}.5 {y+1+CABIN+SEAT} {z}.5"]
+    chain += [f"{set_}1 unless entity @e[tag=rocket_seat] run {SEAT_NEW}", f"{set_}1 run tp @e[tag=rocket] {home}", f"{set_}1 run tp @e[tag=rocket_seat] {x+0.5} {y+1+CABIN+SEAT} {z+0.5}"]
     chain += [f"{set_}1 run {q}" for q in cabin(True)]
     # setup 2: the volcano and its village are put back as they were, and the crater fills and glows
     chain += [f"{set_}2 run kill @e[type=item,{BOXSEL}]", f"{set_}2 run kill @e[type=falling_block,{BOXSEL}]"]
@@ -355,15 +355,15 @@ def machine():
         f"{vol}60 run particle explosion_emitter {top} 3 3 3 0 10 force",
         # a vent opens low on the south side, so the village gets its lava sooner
         f"{vol}200 run fill {vent} lava",
-        f"{vol}200 run particle explosion_emitter {VX}.5 {VB+7} {VZ+11}.5 1 1 1 0 4 force",
+        f"{vol}200 run particle explosion_emitter {VX+0.5} {VB+7} {VZ+11+0.5} 1 1 1 0 4 force",
         f"{vol}200 run {hear}entity.generic.explode master @s ~ ~ ~ 1 0.7",
         f"{vol}60.. if score #n range matches 0 run {hear}entity.generic.explode master @s ~ ~ ~ 1 0.5",
         f"{vol}60.. if score #n range matches 40 run {hear}entity.lightning_bolt.thunder master @s ~ ~ ~ 0.7 0.5",
-        f"{vol}60.. run particle campfire_signal_smoke {VX}.5 {VTOP+4} {VZ}.5 1.5 2 1.5 0.06 4 force",
-        f"{vol}60.. run particle large_smoke {VX}.5 {VTOP+2} {VZ}.5 2 1 2 0.1 20 force",
-        f"{vol}60.. run particle lava {VX}.5 {VTOP+2} {VZ}.5 2 1 2 0 8 force",
-        f"{vol}60.. run particle flame {VX}.5 {VTOP+2} {VZ}.5 1 1 1 0.3 20 force",
-        f"{vol}60.. run particle white_ash {VX}.5 {VTOP} {VZ}.5 20 10 20 0 30 force",
+        f"{vol}60.. run particle campfire_signal_smoke {VX+0.5} {VTOP+4} {VZ+0.5} 1.5 2 1.5 0.06 4 force",
+        f"{vol}60.. run particle large_smoke {VX+0.5} {VTOP+2} {VZ+0.5} 2 1 2 0.1 20 force",
+        f"{vol}60.. run particle lava {VX+0.5} {VTOP+2} {VZ+0.5} 2 1 2 0 8 force",
+        f"{vol}60.. run particle flame {VX+0.5} {VTOP+2} {VZ+0.5} 1 1 1 0.3 20 force",
+        f"{vol}60.. run particle white_ash {VX+0.5} {VTOP} {VZ+0.5} 20 10 20 0 30 force",
         f"{vol}80..1900 if score #m range matches 0 run " + bomb % "",
         f"{vol}80..1900 if score #n range matches 30 run " + bomb % ",south",  # one in five is thrown at the village
         throw % (",tag=!south", 0, "-20..60"), throw % (",tag=!south", 2, "-50..60"),
