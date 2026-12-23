@@ -63,7 +63,7 @@ STOCK = [
         ("turtle_helmet" + ench(respiration=3, aqua_affinity=1), 1)]),
     ("food chest", (593, 66, 313), [
         ("cooked_beef", 64), ("cooked_beef", 64), ("golden_carrot", 64), ("bread", 64), ("baked_potato", 64),
-        ("cooked_chicken", 64), ("pumpkin_pie", 16), ("golden_apple", 8), ("enchanted_golden_apple", 2),
+        ("cooked_chicken", 64), ("pumpkin_pie", 16), ("golden_apple", 64), ("enchanted_golden_apple", 2),
         ("cake", 1), ("milk_bucket", 1), ("honey_bottle", 8), ("cooked_porkchop", 64), ("cooked_salmon", 64),
         ("cookie", 64), ("melon_slice", 64), ("sweet_berries", 32), ("mushroom_stew", 1)]),
     ("tools barrel", (587, 66, 316), [
