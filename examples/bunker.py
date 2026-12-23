@@ -43,7 +43,7 @@ def sign(x, y, z, facing, *lines):
     put(x, y, z, "oak_wall_sign[facing=%s]{front_text:{has_glowing_text:1b,messages:[%s]}}" % (facing, text))
 
 
-FIRE, LIGHT, ARMED = (0, 1, -3), (-1, 0, -3), (0, 0, -2)  # on the bunker's console: the lever, the light, the sign
+FIRE, LIGHT, ARMED = (0, 1, -3), (1, 0, -3), (-1, 0, -2)  # on the bunker's console: the lever, the light, the sign
 
 
 def lever(slot):
@@ -77,9 +77,10 @@ def bunker():
         put(x, 2, -1, "lantern[hanging=true]")
     # the console
     fill(-1, 0, -3, 1, 0, -3, "polished_deepslate")
+    put(0, 0, -3, "red_concrete")  # the lever stands on the one red block, over its sign
     put(*FIRE, "lever[face=floor,facing=north]")
     sign(*ARMED, "south", "Armed:", "nothing")
-    sign(1, 0, -2, "south", "", "FIRE")
+    sign(0, 0, -2, "south", "", "FIRE")
     # stairs down the east side, into the control room
     for i in range(1, 7):
         fill(4, -1 - i + 1, 2 - i, 4, -1 - i + 3, 2 - i, "air")
@@ -117,7 +118,7 @@ def pad():
     c.append("kill @e[type=block_display,tag=rocket]")
     for tag, block, (sx, sy, sz), (tx, ty, tz) in parts:
         c.append(f"summon block_display {x}.5 -50 {z}.5 {{Tags:[rocket,rocket_{tag}]}}")
-        c.append("data merge entity @e[tag=rocket_%s,limit=1] {teleport_duration:2,view_range:6f,brightness:{sky:15,block:15},block_state:{Name:%s},"
+        c.append("data merge entity @e[tag=rocket_%s,limit=1] {teleport_duration:2,view_range:6f,brightness:{sky:15,block:15},block_state:"minecraft:%s","
                  "transformation:[%sf,0f,0f,%sf,0f,%sf,0f,%sf,0f,0f,%sf,%sf,0f,0f,0f,1f]}" % (tag, block, sx, tx, sy, ty, sz, tz))
 
 
