@@ -351,7 +351,10 @@ def machine():
         "scoreboard players operation #n range %= #c80 range",
         f"{vol}2 run {hear}entity.lightning_bolt.thunder master @s ~ ~ ~ 1 0.5",
         f"{vol}2..60 run particle large_smoke {top} 1.5 1 1.5 0.05 15 force",
-        f"{vol}60 run fill {VX-3} {VTOP+1} {VZ-3} {VX+3} {VTOP+1} {VZ+3} lava replace air",
+        # lava comes over the rim in three places only, and runs down from each as a stream
+        f"{vol}60 run fill {VX-1} {VTOP+1} {VZ+3} {VX} {VTOP+1} {VZ+3} lava replace air",
+        f"{vol}60 run setblock {VX+2} {VTOP+1} {VZ-2} lava",
+        f"{vol}60 run setblock {VX-3} {VTOP+1} {VZ-1} lava",
         f"{vol}60 run particle explosion_emitter {top} 3 3 3 0 10 force",
         # a vent opens low on the south side, so the village gets its lava sooner
         f"{vol}200 run fill {vent} lava",
