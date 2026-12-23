@@ -132,8 +132,9 @@ def pad():
         parts.append((f"wall{n}", "white_concrete", (1 - 2 * e, 1, 1 - 2 * e), (dx + e, k, dz + e)))
         parts.append((f"pane{n}", "glass", (1 - 2 * e, 1 - e, 1 - 2 * e), (dx + e, k + 1, dz + e)))
     # the parachute, which is not there until the capsule comes down
-    chute = [("chute", "white_wool", (5, 0.6, 5), (-2.5, k + 12, -2.5)), ("chute2", "red_wool", (2, 0.7, 2), (-1, k + 12.1, -1))]
-    chute += [(f"line{n}", "white_wool", (0.08, 5, 0.08), (dx, k + 7, dz)) for n, (dx, dz) in enumerate(((-1.3, -1.3), (1.22, -1.3), (-1.3, 1.22), (1.22, 1.22)))]
+    chute = [("chute", "white_wool", (11, 0.8, 11), (-5.5, k + 17, -5.5)), ("chute2", "red_wool", (8, 0.8, 8), (-4, k + 17.8, -4)),
+             ("chute3", "white_wool", (4, 0.8, 4), (-2, k + 18.6, -2))]
+    chute += [(f"line{n}", "white_wool", (0.08, 10, 0.08), (dx, k + 7, dz)) for n, (dx, dz) in enumerate(((-1.3, -1.3), (1.22, -1.3), (-1.3, 1.22), (1.22, 1.22)))]
     c.append("kill @e[type=block_display,tag=rocket]")
     c.append("kill @e[type=block_display,tag=capsule]")
     for tag, block, (sx, sy, sz), (tx, ty, tz) in parts + chute:
@@ -161,13 +162,14 @@ CLIMB = 38 * 0.25 + 40 * 0.6 + 80 * 1.4  # how far the rocket goes up
 DOWN = 220 + int((CLIMB + CABIN) / 0.25)  # the tick at which the capsule, coming down, has its floor on the pad
 
 
-def cabin(on):
-    """The cabin's real blocks, there only while the rocket stands on the pad: a floor, walls, three windows and a door."""
+def cabin(on, up=CABIN):
+    """The cabin's real blocks, there only while it stands still: a floor, walls, three windows and a door.
+    up is its floor's height over the pad: CABIN on the rocket, 0 when the capsule has landed (the pad is its floor)."""
     x, y, z = PAD
-    y += CABIN
+    y += up
     if not on:
-        return [f"fill {x-1} {y} {z-1} {x+1} {y+2} {z+1} air"]
-    return [f"fill {x-1} {y} {z-1} {x+1} {y+2} {z+1} white_concrete", f"fill {x} {y+1} {z} {x} {y+2} {z} air",
+        return [f"fill {x-1} {y+(0 if up else 1)} {z-1} {x+1} {y+2} {z+1} air"]
+    return [f"fill {x-1} {y+(0 if up else 1)} {z-1} {x+1} {y+2} {z+1} white_concrete", f"fill {x} {y+1} {z} {x} {y+2} {z} air",
             f"setblock {x} {y+2} {z-1} glass", f"setblock {x+1} {y+2} {z} glass", f"setblock {x} {y+2} {z+1} glass",
             f"setblock {x-1} {y+1} {z} birch_door[facing=east,half=lower]", f"setblock {x-1} {y+2} {z} birch_door[facing=east,half=upper]"]
 
@@ -289,7 +291,7 @@ def machine():
         chain.append(f"{set_}1.. unless score #setup range matches {slot + 1} run setblock {s[slot]} {off}")
     # setup 1: the rocket comes back to the pad, with its cabin
     chain += [f"{set_}1 unless entity @e[tag=rocket_seat] run {SEAT_NEW}", f"{set_}1 run tp @e[tag=rocket] {home}", f"{set_}1 run tp @e[tag=rocket_seat] {x+0.5} {y+1+CABIN+SEAT} {z+0.5}"]
-    chain += [f"{set_}1 run {q}" for q in cabin(True)]
+    chain += [f"{set_}1 run {q}" for q in cabin(False, 0) + cabin(True)]  # a landed capsule's walls go first
     # setup 2: the volcano and its village are put back as they were, and the crater fills and glows
     chain += [f"{set_}2 run kill @e[type=item,{BOXSEL}]", f"{set_}2 run kill @e[type=falling_block,{BOXSEL}]"]
     chain += [f"{set_}2 run {q}" for q in copy(0, DEEP)]
@@ -332,13 +334,15 @@ def machine():
         f"{fly}220 at @e[tag=rocket_engine] run tp @e[tag=capsule,tag=!rocket] ~ ~ ~",
         f"{fly}220 run tp @e[tag=stage] {away}",
         f"{fly}221..{DOWN} as @e[tag=capsule] at @s run tp @s ~ ~-0.25 ~",
+        # landed: the parachute is cleared away; the capsule stays on the pad, with real walls and a door to step out of
         f"{fly}{DOWN} run ride @a[tag=rider,limit=1] dismount",
         f"{fly}{DOWN} run tag @a remove rider",
-        f"{fly}{DOWN + 60} run tp @e[tag=capsule] {away}",  # the capsule stands on the pad for a moment, then is cleared away
-        f"{fly}{DOWN + 60} run setblock {s[0]} {off}",
-        f"{fly}{DOWN + 60} run setblock {fire} lever[face=floor,facing=north]",
-        f"{fly}{DOWN + 60} run scoreboard players set #armed range 0",
-        f"{fly}{DOWN + 60}.. run scoreboard players set #fly range 0",
+        f"{fly}{DOWN} run tp @e[tag=capsule,tag=!rocket] {away}",
+    ] + [f"{fly}{DOWN} run {q}" for q in cabin(True, 0)] + [
+        f"{fly}{DOWN} run setblock {s[0]} {off}",
+        f"{fly}{DOWN} run setblock {fire} lever[face=floor,facing=north]",
+        f"{fly}{DOWN} run scoreboard players set #armed range 0",
+        f"{fly}{DOWN}.. run scoreboard players set #fly range 0",
         # the volcano, armed and waiting: a glow and a wisp of smoke over the crater
         f"{is_}2 run particle dust{{color:[1.0,0.35,0.0],scale:4}} {top} 1.5 0.5 1.5 0 5 force",
         f"{is_}2 run particle campfire_cosy_smoke {top} 0.8 0.3 0.8 0.01 1 force",
