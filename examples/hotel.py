@@ -300,7 +300,20 @@ def pool():
     for x in (px1 + 1, px2 - 1):
         for z in (pz1 + 1, pz2 - 1):
             c.append(f"setblock {x} {G-3} {z} sea_lantern")
-    c.append(f"fill {px1+8} {G+1} {pz1-2} {px1+9} {G+1} {pz1+1} quartz_slab[type=top]")  # a diving board
+    mid = (pz1 + pz2) // 2
+    c.append(f"fill {px1-3} {G+1} {mid} {px1+2} {G+1} {mid} quartz_slab")  # a low board at the west end
+    # the high dive at the east end: a ladder up a column to a railed platform, and a board out over the water
+    tx, top = px2 + 4, G + 10
+    c.append(f"fill {tx-2} {top} {mid-2} {tx+1} {top} {mid+2} smooth_quartz_slab[type=top]")
+    for z in (mid - 2, mid + 2):
+        c.append(f"fill {tx+1} {G+1} {z} {tx+1} {top-1} {z} quartz_pillar")
+        c.append(f"fill {tx-2} {top+1} {z} {tx+1} {top+1} {z} birch_fence")
+    c.append(f"fill {tx+1} {top+1} {mid-2} {tx+1} {top+1} {mid+2} birch_fence")
+    c.append(f"fill {tx} {G+1} {mid} {tx} {top-1} {mid} quartz_pillar")
+    c.append(f"fill {tx-1} {G+1} {mid} {tx-1} {top} {mid} ladder[facing=west]")
+    c.append(f"fill {px2-5} {top} {mid} {tx-3} {top} {mid} smooth_quartz_slab[type=top]")
+    c.append(f"setblock {tx+1} {top+2} {mid-2} lantern")
+    c.append(f"setblock {tx+1} {top+2} {mid+2} lantern")
     for i, x in enumerate(range(px1, px2, 4)):  # loungers under parasols, between the hotel and the pool
         colour = ("white", "cyan")[i % 2]
         c.append(f"setblock {x} {G+1} {Z1+2} quartz_stairs[facing=north]")
