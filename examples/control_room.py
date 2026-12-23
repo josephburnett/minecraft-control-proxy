@@ -87,7 +87,8 @@ STOCK = [
     ("farming barrel", (587, 66, 318), [
         ("wheat_seeds", 64), ("carrot", 32), ("potato", 32), ("beetroot_seeds", 32), ("melon_seeds", 8),
         ("pumpkin_seeds", 8), ("bone_meal", 64), ("oak_sapling", 16), ("sugar_cane", 16), ("wheat", 64),
-        ("egg", 16), ("experience_bottle", 64), ("book", 16), ("name_tag", 4)]),
+        ("egg", 16), ("experience_bottle", 64), ("book", 16), ("name_tag", 4),
+        ("experience_bottle", 64), ("experience_bottle", 64)]),
     ("brewing stand 1", (594, 75, 314), [
         (potion("strength"), 1), (potion("swiftness"), 1), (potion("healing"), 1), ("nether_wart", 16), ("blaze_powder", 16)]),
     ("brewing stand 2", (595, 75, 314), [
