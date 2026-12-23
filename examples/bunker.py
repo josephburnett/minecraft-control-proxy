@@ -100,7 +100,7 @@ def bunker():
 
 def pad():
     x, y, z = PAD
-    c.append(f"fill {x-8} {y+1} {z-8} {x+8} {y+24} {z+8} air")
+    c.append(f"fill {x-8} {y+1} {z-8} {x+8} {y+CABIN+12} {z+8} air")
     c.append(f"fill {x-6} {y-5} {z-6} {x+6} {y-1} {z+6} stone replace #minecraft:replaceable")
     c.append(f"fill {x-6} {y} {z-6} {x+6} {y} {z+6} smooth_stone")
     for i in range(-6, 7):
@@ -117,12 +117,18 @@ def pad():
     # The cabin's walls are also real blocks while it stands on the pad (see CABIN_ON), with their displays hidden inside.
     k, e = CABIN, 0.004
     parts = [
-        ("engine", "polished_blackstone", (2, 1, 2), (-1, 0, -1)), ("body", "white_concrete", (3, k - 1, 3), (-1.5, 1, -1.5)),
+        ("engine", "polished_blackstone", (1.2, 2, 1.2), (-0.6, 0, -0.6)), ("body", "white_concrete", (3, k - 2, 3), (-1.5, 2, -1.5)),
+        ("engine1", "polished_blackstone", (1, 2, 1), (-1.5, 0, -1.5)), ("engine2", "polished_blackstone", (1, 2, 1), (0.5, 0, -1.5)),
+        ("engine3", "polished_blackstone", (1, 2, 1), (-1.5, 0, 0.5)), ("engine4", "polished_blackstone", (1, 2, 1), (0.5, 0, 0.5)),
+        ("stripe1", "black_concrete", (3.06, 1, 3.06), (-1.53, 7, -1.53)), ("stripe2", "black_concrete", (3.06, 1, 3.06), (-1.53, k - 3, -1.53)),
+        ("stripe3", "red_concrete", (3.06, 2, 3.06), (-1.53, 12, -1.53)),
         ("band", "red_concrete", (3.1, 1, 3.1), (-1.55, k + 2, -1.55)), ("top", "white_concrete", (3, 1, 3), (-1.5, k + 3, -1.5)),
         ("nose", "red_concrete", (2.2, 1.5, 2.2), (-1.1, k + 4, -1.1)), ("cone", "red_concrete", (1.4, 1.3, 1.4), (-0.7, k + 5.5, -0.7)),
         ("tip", "iron_block", (0.3, 1.2, 0.3), (-0.15, k + 6.8, -0.15)),
-        ("fin1", "red_concrete", (0.3, 3.5, 1.5), (-0.15, 0, 1.5)), ("fin2", "red_concrete", (0.3, 3.5, 1.5), (-0.15, 0, -3)),
-        ("fin3", "red_concrete", (1.5, 3.5, 0.3), (1.5, 0, -0.15)), ("fin4", "red_concrete", (1.5, 3.5, 0.3), (-3, 0, -0.15)),
+        ("fin1", "red_concrete", (0.3, 4, 1.5), (-0.15, 0.5, 1.5)), ("fin2", "red_concrete", (0.3, 4, 1.5), (-0.15, 0.5, -3)),
+        ("fin3", "red_concrete", (1.5, 4, 0.3), (1.5, 0.5, -0.15)), ("fin4", "red_concrete", (1.5, 4, 0.3), (-3, 0.5, -0.15)),
+        ("fin5", "red_concrete", (0.3, 3, 0.8), (-0.15, 4.5, 1.5)), ("fin6", "red_concrete", (0.3, 3, 0.8), (-0.15, 4.5, -2.3)),
+        ("fin7", "red_concrete", (0.8, 3, 0.3), (1.5, 4.5, -0.15)), ("fin8", "red_concrete", (0.8, 3, 0.3), (-2.3, 4.5, -0.15)),
         ("door1", "birch_door[facing=east,half=lower]", (1 - 2 * e, 1, 1 - 2 * e), (-1.5 + e, k, -0.5 + e)),
         ("door2", "birch_door[facing=east,half=upper]", (1 - 2 * e, 1, 1 - 2 * e), (-1.5 + e, k + 1, -0.5 + e)),
     ]
@@ -138,7 +144,7 @@ def pad():
     c.append("kill @e[type=block_display,tag=rocket]")
     c.append("kill @e[type=block_display,tag=capsule]")
     for tag, block, (sx, sy, sz), (tx, ty, tz) in parts + chute:
-        stage = "stage" if tag in ("engine", "body") or tag.startswith("fin") else "capsule"  # what falls away, what comes home
+        stage = "stage" if tag == "body" or tag[:3] in ("fin", "eng", "str") else "capsule"  # what falls away, what comes home
         tags = f"rocket_{tag},{stage}" + ("" if (tag, block, (sx, sy, sz), (tx, ty, tz)) in chute else ",rocket")
         c.append(f"summon block_display {x+0.5} -50 {z+0.5} {{Tags:[{tags}],teleport_duration:2,view_range:6f}}")
         c.append("data merge entity @e[tag=rocket_%s,limit=1] {brightness:{sky:15,block:15},block_state:%s,"
@@ -154,12 +160,16 @@ def state(block):
     return '{id:"minecraft:%s"%s}' % (name, ",properties:{%s}" % props if props else "")
 
 
-CABIN = 7  # the cabin's floor, in blocks above the pad
+CABIN = 21  # the cabin's floor, in blocks above the pad
 SEAT = 0.3  # a rider sits a little below what they ride; this puts their eyes at the windows
 # What the pilot rides. A pilot who leaves the game while riding takes it with them, so arming makes another if it is gone.
 SEAT_NEW = f"summon block_display {PAD[0]+0.5} -50 {PAD[2]+0.5} {{Tags:[rocket,rocket_seat,capsule],teleport_duration:2}}"
-CLIMB = 38 * 0.25 + 40 * 0.6 + 80 * 1.4  # how far the rocket goes up
-DOWN = 220 + int((CLIMB + CABIN) / 0.25)  # the tick at which the capsule, coming down, has its floor on the pad
+RISE = [(62, 0.25), (100, 0.6), (140, 1.4), (220, 2.0)]  # the climb: from this tick of the flight on, this many blocks a tick
+SEP = 340  # the tick at which the lower stage is let go
+CLIMB = sum(v * (b - a) for (a, v), (b, _) in zip(RISE, RISE[1:] + [(SEP, 0)]))  # how far the rocket goes up
+SINK = 0.5  # the capsule's fall under its parachute, in blocks a tick
+DOWN = SEP + int((CLIMB + CABIN) / SINK)  # the tick at which the capsule, coming down, has its floor on the pad
+assert (CLIMB + CABIN) / SINK == int((CLIMB + CABIN) / SINK)
 
 
 def cabin(on, up=CABIN):
@@ -317,24 +327,26 @@ def machine():
         f'{fly}22 {here} run title @a[distance=..120] title "2"',
         f'{fly}42 {here} run title @a[distance=..120] title "1"',
         f'{fly}62 {here} run title @a[distance=..120] title {{text:"Liftoff",color:"gold"}}',
-        f"{fly}42..130 at @e[tag=rocket_engine] run particle campfire_cosy_smoke ~ ~ ~ 1.2 0.3 1.2 0.02 8 force",
-        f"{fly}42..219 at @e[tag=rocket_engine] run particle flame ~ ~-0.8 ~ 0.4 0.7 0.4 0.02 40 force",
+        f"{fly}42..160 at @e[tag=rocket_engine] run particle campfire_cosy_smoke ~ ~ ~ 2.5 0.3 2.5 0.03 20 force",
+        f"{fly}42..{SEP - 1} at @e[tag=rocket_engine] run particle flame ~ ~-1.5 ~ 0.7 1.5 0.7 0.03 160 force",
+        f"{fly}62..{SEP - 1} at @e[tag=rocket_engine] run particle lava ~ ~-0.5 ~ 0.8 0.3 0.8 0 6 force",
+        f"{fly}62..{SEP - 1} at @e[tag=rocket_engine] run particle large_smoke ~ ~-5 ~ 0.8 2 0.8 0.02 25 force",
+        f"{fly}62 at @e[tag=rocket_engine] run particle explosion_emitter ~ ~ ~ 3 0.5 3 0 6 force",
         f"{fly}62 as @a[distance=..300] at @s run playsound entity.generic.explode master @s ~ ~ ~ 1 0.5",
         f"{fly}62 run tag @a[x={x},y={y+1+CABIN},z={z},dx=0,dy=1,dz=0,limit=1] add rider",
         f"{fly}62 run ride @a[tag=rider,limit=1] mount @e[tag=rocket_seat,limit=1]",
     ] + [f"{fly}62 run {q}" for q in cabin(False)] + [
         # the cabin's floor in flight is only for show, so a pilot who gets up is sat straight back down
         f"{fly}63..{DOWN - 1} run ride @a[tag=rider,limit=1] mount @e[tag=rocket_seat,limit=1]",
-        f"{fly}62..99 as @e[tag=rocket] at @s run tp @s ~ ~0.25 ~",
-        f"{fly}100..139 as @e[tag=rocket] at @s run tp @s ~ ~0.6 ~",
-        f"{fly}140..219 as @e[tag=rocket] at @s run tp @s ~ ~1.4 ~",
-        # at the top the lower stage bursts and falls away; the capsule opens its parachute and comes back down to the pad
-        f"{fly}220 at @e[tag=rocket_engine] run particle explosion_emitter ~ ~3 ~ 2 3 2 0 8 force",
-        f"{fly}220 at @e[tag=rocket_engine] run particle firework ~ ~3 ~ 3 4 3 0.3 400 force",
-        f"{fly}220 as @a[distance=..300] at @s run playsound entity.firework_rocket.large_blast_far master @s ~ ~ ~ 1 0.8",
-        f"{fly}220 at @e[tag=rocket_engine] run tp @e[tag=capsule,tag=!rocket] ~ ~ ~",
-        f"{fly}220 run tp @e[tag=stage] {away}",
-        f"{fly}221..{DOWN} as @e[tag=capsule] at @s run tp @s ~ ~-0.25 ~",
+    ] + [f"{fly}{a}..{b - 1} as @e[tag=rocket] at @s run tp @s ~ ~{v} ~" for (a, v), (b, _) in zip(RISE, RISE[1:] + [(SEP, 0)])] + [
+        # at the top the lower stage is let go and drops away; the capsule opens its parachute and comes back down to the pad
+        f"{fly}{SEP} at @e[tag=rocket_engine] run particle explosion ~ ~{CABIN} ~ 1.5 0.5 1.5 0 20 force",
+        f"{fly}{SEP} at @e[tag=rocket_engine] run particle large_smoke ~ ~{CABIN} ~ 2 1 2 0.1 200 force",
+        f"{fly}{SEP} as @a[distance=..300] at @s run playsound entity.firework_rocket.large_blast_far master @s ~ ~ ~ 1 0.8",
+        f"{fly}{SEP} at @e[tag=rocket_engine] run tp @e[tag=capsule,tag=!rocket] ~ ~ ~",
+        f"{fly}{SEP}..{SEP + 59} as @e[tag=stage] at @s run tp @s ~ ~-2.5 ~",
+        f"{fly}{SEP + 60} run tp @e[tag=stage] {away}",
+        f"{fly}{SEP + 1}..{DOWN} as @e[tag=capsule] at @s run tp @s ~ ~-{SINK} ~",
         # landed: the parachute is cleared away; the capsule stays on the pad, with real walls and a door to step out of
         f"{fly}{DOWN} run ride @a[tag=rider,limit=1] dismount",
         f"{fly}{DOWN} run tag @a remove rider",
