@@ -110,8 +110,11 @@ FEATURES = {
         "execute as @a if items entity @s armor.head minecraft:diamond_helmet run tag @s add mob_guard",
     ] + [f"execute at @a[tag=mob_guard] run kill @e[type={k},tag=!specimen,distance=..{RADIUS}]" for k in HOSTILE]),
     2: (("Line sweeper", "stray carts"), True, False, [
-        # a station cart left empty anywhere but a station's waiting or arrival rail is removed
-        "execute as @e[type=minecart,nbt={Invulnerable:1b}] at @s unless data entity @s Passengers "
+        # a station cart left empty anywhere but a station's waiting or arrival rail is removed.
+        # A cart's own data does not list a player riding it, so riders are found from their side.
+        "tag @e[type=minecart,tag=ridden] remove ridden",
+        "execute as @e[type=minecart] on passengers on vehicle run tag @s add ridden",
+        "execute as @e[type=minecart,tag=!ridden,nbt={Invulnerable:1b}] at @s "
         "unless block ~ ~ ~ powered_rail[powered=false] run kill @s"]),
     1: (("Refill house", "on = once"), False, True, [
         # each house container gets exactly what its stock barrel holds; what it held before is replaced
