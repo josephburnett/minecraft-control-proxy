@@ -3,12 +3,14 @@
 
     make script NAME=stadium              build it (again)
     make script NAME=stadium ARGS=--dry   count the commands without running them
-    make script NAME=stadium ARGS="booth machine"   rebuild only those parts (shell, gates, trim, booth, causeway, shops, machine)
+    make script NAME=stadium ARGS="booth machine"   rebuild only those parts (shell, gates, trim, obstacles, dome, booth, causeway, shops, machine)
 
 Walk in through any of the four gates and pull the lever in the middle. The gates slam
-shut and a wave of mobs appears. Kill them all and the gates open; die, leave the sand
-or push the lever back, and the mobs vanish and the gates open. Either way it is ready
-for the next fight.
+shut and a wave of mobs appears. Kill them all and the gates open; die, leave the
+stadium or push the lever back, and the mobs vanish and the gates open. Either way it is
+ready for the next fight. The whole stadium counts as in the fight, seats included, and
+so does the air above it up to the iron cage. There are wooden decks, barricades and
+posts on the sand to fight around.
 
 The booth beside the main gate sets the level: a row of ten switches, and the level is how
 many are on. Level 1 is one zombie; level 10 is three wardens. Most levels pick one of two
@@ -26,11 +28,12 @@ A rebuild ends any fight in progress and sets the level back to 1.
 import math
 import sys
 
-SITE = (390, 456, 71, "E")  # centre x and z, the level you walk on, and the side the main gate and booth face
+SITE = (363, 456, 71, "E")  # centre x and z, the level you walk on, and the side the main gate and booth face
 DEPTH, PIER = 25, 23  # how far down the foundation goes (to the sea bed), and the length of the causeway to the shore
 NAME = ("West Shore", "Arena")
-FLOOR, WALL, RIM, PLAZA = 13.5, 15, 27, 30  # radii: the sand, the arena wall, the outside, the paving
-TIERS = 5  # rings of seating, each two wide and one higher than the last
+FLOOR, WALL, RIM, PLAZA = 27.5, 29.5, 54, 57  # radii: the sand, the arena wall, the outside, the paving
+DOME = 60  # the radius of the cage overhead; inside it, anywhere in the stadium, a player is still in the fight
+TIERS, TOP = 19, 26  # rings of seating, each one block deep and one higher than the last; the rim's top block
 DIRS = {"N": (0, -1), "E": (1, 0), "S": (0, 1), "W": (-1, 0)}
 NAMES = {(0, -1): "north", (1, 0): "east", (0, 1): "south", (-1, 0): "west"}
 STONE, DARK, SEAT = "stone_bricks", "deepslate_bricks", "polished_andesite"
@@ -50,14 +53,17 @@ MOBS = {
 }
 # Level -> its waves (one is picked at random); a wave is (mob, how many) pairs. No mob here
 # explodes, teleports, flies or splits, so the stadium and the count of what is left stay whole.
+# Mixed waves build up to a horde at 7; wardens come alone because a warden would kill its own escort.
 LEVELS = {
     1: [[("zombie", 1)]],
-    2: [[("zombie", 3)], [("skeleton", 2)]],
-    3: [[("zombie", 5)], [("husk", 3), ("skeleton", 2)]],
-    4: [[("zombie", 8)], [("husk", 4), ("skeleton", 3)]],
-    5: [[("vindicator", 3), ("pillager", 3)], [("wither_skeleton", 4)]],
-    6: [[("ravager", 1), ("pillager", 4)], [("witch", 2), ("zombie", 6)]],
-    7: [[("ravager", 2), ("vindicator", 4)], [("wither_skeleton", 8)]],
+    2: [[("zombie", 3)], [("skeleton", 2), ("zombie", 1)]],
+    3: [[("zombie", 5), ("skeleton", 2)], [("husk", 4), ("pillager", 2)]],
+    4: [[("zombie", 6), ("skeleton", 3), ("witch", 1)], [("vindicator", 4), ("pillager", 3)]],
+    5: [[("ravager", 1), ("vindicator", 4), ("pillager", 4)], [("wither_skeleton", 6), ("skeleton", 4), ("witch", 1)]],
+    6: [[("ravager", 2), ("vindicator", 6), ("pillager", 4), ("witch", 2)],
+        [("ravager", 1), ("wither_skeleton", 12), ("skeleton", 4), ("witch", 2)]],
+    7: [[("ravager", 3), ("vindicator", 6), ("pillager", 6), ("wither_skeleton", 6), ("witch", 2)],
+        [("ravager", 4), ("wither_skeleton", 12), ("witch", 4)]],
     8: [[("warden", 1)]],
     9: [[("warden", 2)]],
     10: [[("warden", 3)]],
@@ -102,8 +108,7 @@ SHOPS = [
     ]),
 ]
 WALK = 10  # the length of the walkway to each hall
-SPAWNS = 8  # places on the sand where mobs appear
-ORDER = [0, 4, 2, 6, 1, 5, 3, 7]  # so that the first few of them are spread around the ring
+SPAWNS = 16  # places on the sand where mobs appear; each mob of a wave takes one at random
 
 
 def runs(cells):
@@ -163,92 +168,160 @@ class Stadium:
     # -- the building
 
     def shell(self):
-        top = 4 + TIERS  # the rim's top block: a parapet two above the highest seats
-        self.disc(PLAZA, 0, 24, "air")
+        self.disc(PLAZA, 0, DOME + 2, "air")
         self.disc(PLAZA, -self.depth, -2, DARK)
         self.disc(PLAZA, -1, -1, STONE)
-        self.disc(RIM, 0, top, STONE)
+        self.disc(RIM, 0, TOP, STONE)
+        # A walkway behind the arena wall, then the seats: as steep as stairs, to look down on the sand.
+        for k in range(TIERS + 1):
+            self.disc(WALL + 3 + k, 5 + k, 5 + k, SEAT)
         for k in range(TIERS):
-            self.disc(WALL + 2 * k + 2, 3 + k, 3 + k, SEAT)
-        for k in range(TIERS - 1):
-            self.disc(WALL + 2 * k + 2, 4 + k, 4 + k, "air")
-        self.disc(RIM - 2, 3 + TIERS, top, "air")
-        self.ring(FLOOR, WALL, 0, 3, "polished_deepslate")
-        self.ring(FLOOR, WALL, 4, 4, "deepslate_tiles")
-        self.disc(FLOOR, 0, 4, "air")
+            self.disc(WALL + 3 + k, 6 + k, 6 + k, "air")
+        self.disc(WALL + 3 + TIERS, 6 + TIERS, TOP, "air")
+        self.ring(FLOOR, WALL, 0, 5, "polished_deepslate")
+        self.ring(FLOOR, WALL, 6, 6, "deepslate_tiles")
+        self.disc(FLOOR, 0, 6, "air")
         self.disc(FLOOR, -1, -1, "sand")
-        self.ring(8.5, 9.5, -1, -1, "red_sand")
+        self.ring(17.5, 18.5, -1, -1, "red_sand")
         self.disc(2.5, -1, -1, "polished_blackstone")
+
+    def seat(self, d):
+        """The top block of the stands at distance d from the centre."""
+        return 5 + max(0, min(TIERS, math.ceil(d - WALL - 3)))
 
     def gates(self):
         for face, d in DIRS.items():
             f = Frame(self, d)
-            f.fill(14, -1, 0, 29, 1, 2, "air")
-            f.fill(14, -1, -1, 30, 1, -1, SEAT)
-            for t in (-4, 4):  # a tower each side, with a fire on top
-                f.fill(26, t - 1, 0, 29, t + 1, 12, DARK)
-                f.fill(26, t - 1, 13, 29, t + 1, 13, "deepslate_brick_wall")
-                f.fill(27, t, 13, 28, t, 13, "campfire")
-                f.put(30, t, 10, f"red_wall_banner[facing={f.out}]")
-            f.fill(26, -2, 3, 29, 2, 6, DARK)
-            for t in (-2, 2):
-                f.fill(27, t, 0, 29, t, 2, DARK)
-            f.put(30, 0, 5, f"red_wall_banner[facing={f.out}]")
+            f.fill(28, -2, 0, 57, 2, 3, "air")
+            f.fill(28, -2, -1, 57, 2, -1, SEAT)
+            for t in (-7, 4):  # a tower each side, with fires on top
+                f.fill(52, t, 0, 56, t + 3, 27, DARK)
+                f.fill(52, t, 28, 56, t + 3, 28, "deepslate_brick_wall")
+                f.fill(53, t + 1, 28, 55, t + 2, 28, "campfire")
+                for y in (12, 22):
+                    f.put(57, t + 1, y, f"red_wall_banner[facing={f.out}]")
+                    f.put(57, t + 2, y, f"red_wall_banner[facing={f.out}]")
+            f.fill(52, -3, 4, 56, 3, 8, DARK)
+            for t in (-3, 3):
+                f.fill(53, t, 0, 56, t, 3, DARK)
+            for t in (-2, 0, 2):
+                f.put(57, t, 7, f"red_wall_banner[facing={f.out}]")
             if face == self.main:
-                f.put(30, 0, 3, sign("oak", f.out, *NAME))
-            for r in (18, 24):
-                f.put(r, 0, 2, "lantern[hanging=true]")
-            for side in (-1, 1):  # stairs from the tunnel up to the stands
-                for i in range(1, 8):
-                    f.fill(20, side * (1 + i), i, 21, side * (1 + i), i + 2, "air")
-                    f.fill(20, side * (1 + i), i - 1, 21, side * (1 + i), i - 1,
+                f.put(57, 0, 4, sign("oak", f.out, *NAME))
+            for r in range(33, 56, 6):
+                f.put(r, 0, 3, "lantern[hanging=true]")
+            for side in (-1, 1):  # stairs from the tunnel up to the walkway
+                for i in range(1, 7):
+                    f.fill(30, side * (2 + i), i, 31, side * (2 + i), i + 2, "air")
+                    f.fill(30, side * (2 + i), i - 1, 31, side * (2 + i), i - 1,
                            "stone_brick_stairs[facing=%s]" % (f.right if side > 0 else f.left))
 
     def trim(self):
-        for x, z, _ in self.around(12, 28):  # pilasters around the outside, a fire on each
-            self.fill(x, 0, z, x, 10, z, DARK)
-            self.put(x, 11, z, "campfire")
-        for x, z, a in self.around(12, 27.3):
-            self.fill(x, 0, z, x, 10, z, DARK)
-        for x, z, _ in self.around(24, 26):
-            self.put(x, 5 + TIERS, z, "torch")
-        for x, z, _ in self.around(16, 14.3):
-            self.put(x, 5, z, "torch")
-        for i in range(16):  # torches on the inside of the arena wall
-            a = 2 * math.pi * (i + 0.5) / 16
-            for radius in (13.4, 13, 12.6):
+        for radius in (55, 54.3):  # pilasters around the outside, a fire on each
+            for x, z, _ in self.around(12, radius):
+                self.fill(x, 0, z, x, TOP + 1, z, DARK)
+        for x, z, _ in self.around(12, 55):
+            self.put(x, TOP + 2, z, "campfire")
+        for x, z, _ in self.around(48, 53):
+            self.put(x, TOP + 1, z, "torch")
+        for x, z, _ in self.around(32, 28.5):
+            self.put(x, 7, z, "torch")
+        for i in range(32):  # torches on the inside of the arena wall
+            a = 2 * math.pi * (i + 0.5) / 32
+            for radius in (27.4, 27, 26.6):
                 x, z = round(radius * math.cos(a)), round(radius * math.sin(a))
                 wall = [d for d in NAMES if math.hypot(x, z) <= FLOOR < math.hypot(x + d[0], z + d[1])]
                 if wall:
-                    self.put(x, 2, z, "wall_torch[facing=%s]" % NAMES[(-wall[0][0], -wall[0][1])])
+                    self.put(x, 3, z, "wall_torch[facing=%s]" % NAMES[(-wall[0][0], -wall[0][1])])
                     break
-        for x, z in [(0, 0), (6, 6), (6, -6), (-6, 6), (-6, -6), (9, 0), (-9, 0), (0, 9), (0, -9)]:
-            self.put(x, 4, z, "light[level=15]")  # unseen lights, so nothing spawns on the sand at night
+        # Unseen lights, so nothing spawns by itself at night: over the sand and over the seats.
+        for x in range(-24, 25, 8):
+            for z in range(-24, 25, 8):
+                if math.hypot(x, z) <= 25:
+                    self.put(x, 6, z, "light[level=15]")
+        for radius in (38, 45):
+            for x, z, _ in self.around(28, radius):
+                self.put(x, self.seat(math.hypot(x, z)) + 3, z, "light[level=15]")
         self.put(0, 0, 0, "redstone_lamp")
         self.put(0, 1, 0, "lever[face=floor,facing=north]")
 
+    def obstacles(self):
+        """Wood on the sand: four raised decks, four barricades and a ring of posts."""
+        for sx in (-1, 1):
+            for sz in (-1, 1):
+                x, z = 11 * sx, 11 * sz
+                self.fill(x - 2, 3, z - 2, x + 2, 3, z + 2, "oak_planks")
+                for px in (x - 2, x + 2):
+                    for pz in (z - 2, z + 2):
+                        self.fill(px, 0, pz, px, 2, pz, "oak_log")
+                self.fill(x + 2 * sx, 4, z - 2, x + 2 * sx, 4, z + 2, "oak_fence")
+                self.fill(x - 2, 4, z + 2 * sz, x + 2, 4, z + 2 * sz, "oak_fence")
+                for i in range(3):  # steps up from the middle of the arena
+                    self.put(x - (3 + i) * sx, 2 - i, z, "oak_stairs[facing=%s]" % ("east" if sx > 0 else "west"))
+        for d in DIRS.values():
+            f = Frame(self, d)
+            f.fill(9, -3, 0, 9, 3, 1, "spruce_planks")
+            for t in (-2, 0, 2):
+                f.put(9, t, 1, "air")
+            for t in (-3, 3):
+                f.put(10, t, 0, "hay_block")
+        for x, z, _ in self.around(16, 23, 0):
+            if abs(x) > 3 and abs(z) > 3:  # not in front of a gate
+                self.fill(x, 0, z, x, 3, z, "oak_log")
+                self.put(x, 4, z, "lantern")
+
+    def dome(self):
+        """A loose iron cage over everything: twelve ribs from the rim to the top, and three hoops."""
+        cells = set()
+        for i in range(12):
+            a = math.radians(30 * i)
+            for e in range(0, 901):
+                el = math.radians(e / 10)
+                cells.add((round(DOME * math.cos(el) * math.cos(a)), round(DOME * math.sin(el)), round(DOME * math.cos(el) * math.sin(a))))
+        for el in (30, 50, 70):
+            el = math.radians(el)
+            for a in range(0, 3600):
+                cells.add((round(DOME * math.cos(el) * math.cos(math.radians(a / 10))), round(DOME * math.sin(el)),
+                           round(DOME * math.cos(el) * math.sin(math.radians(a / 10)))))
+        cells = {p for p in cells if p[1] > TOP}
+        while cells:  # as few fills as it takes: the longest straight run through each block
+            p = min(cells)
+            best = [p]
+            for axis in range(3):
+                run = [p]
+                while True:
+                    q = list(run[-1]); q[axis] += 1; q = tuple(q)
+                    if q not in cells:
+                        break
+                    run.append(q)
+                if len(run) > len(best):
+                    best = run
+            cells -= set(best)
+            (x1, y1, z1), (x2, y2, z2) = best[0], best[-1]
+            self.fill(x1, y1, z1, x2, y2, z2, "iron_block")
+
     def booth(self):
         f = Frame(self, DIRS[self.main])
-        f.fill(29, 3, 0, 33, 19, 6, "air")
-        f.fill(29, 3, -self.depth, 33, 19, -2, DARK)
-        f.fill(29, 3, -1, 33, 19, -1, STONE)
-        f.fill(23, 7, 0, 28, 18, 5, STONE)
-        f.fill(29, 7, 0, 29, 18, 5, "polished_deepslate")
-        for t in (7, 18):
-            f.fill(30, t, 0, 31, t, 4, STONE)
-        f.fill(29, 7, 5, 32, 18, 5, "deepslate_brick_slab")
-        for t in (10, 15):
-            f.put(31, t, 4, "lantern[hanging=true]")
-        f.put(30, 12, 3, sign("oak", f.out, "", "Level"))
+        f.fill(57, 8, -self.depth, 61, 21, -2, DARK)
+        f.fill(57, 8, -1, 61, 21, -1, STONE)
+        f.fill(58, 3, -1, 61, 7, -1, STONE)  # the way over from the causeway, past the gate tower
+        f.fill(46, 9, 0, 56, 20, 5, STONE)
+        f.fill(57, 9, 0, 57, 20, 5, "polished_deepslate")
+        for t in (9, 20):
+            f.fill(58, t, 0, 59, t, 4, STONE)
+        f.fill(57, 9, 5, 60, 20, 5, "deepslate_brick_slab")
+        for t in (12, 17):
+            f.put(59, t, 4, "lantern[hanging=true]")
+        f.put(58, 14, 3, sign("oak", f.out, "", "Level"))
         # Ten switches in a row, a light above each; the first is at the left as you face them.
-        self.switches = [f.pos(30, 17 - i, 1) for i in range(10)]
-        self.lamps = [f.pos(29, 17 - i, 2) for i in range(10)]
+        self.switches = [f.pos(58, 19 - i, 1) for i in range(10)]
+        self.lamps = [f.pos(57, 19 - i, 2) for i in range(10)]
         for i in range(10):
-            f.put(30, 17 - i, 1, f"lever[face=wall,facing={f.out},powered={'true' if i == 0 else 'false'}]")
+            f.put(58, 19 - i, 1, f"lever[face=wall,facing={f.out},powered={'true' if i == 0 else 'false'}]")
 
     def causeway(self):
         """From the main gate's paving out over the water, on legs."""
-        self.walkway(Frame(self, DIRS[self.main]), self.pier, 3)  # the first few blocks on one side open onto the booth
+        self.walkway(Frame(self, DIRS[self.main]), self.pier, 4)  # the first few blocks on one side open onto the booth
 
     def walkway(self, f, length, gap=0):
         a, b = int(PLAZA) + 1, int(PLAZA) + length
@@ -327,22 +400,20 @@ class Stadium:
         cx, cz, y0 = self.cx, self.cz, self.y0
         c = self.c
         c += ["kill @e[tag=arena_mob]", "kill @e[type=marker,tag=arena]"]
-        for i, (x, z, _) in enumerate(self.around(SPAWNS, 9)):
-            j = ORDER.index(i)
-            tags = ["arena", "arena_spawn"] + [f"q{k}" for k in range(j + 1, SPAWNS + 1)] + [f"r{k}" for k in range(SPAWNS - j, SPAWNS + 1)]
-            c.append("summon marker %.1f %d %.1f {Tags:[%s]}" % (cx + x + 0.5, y0, cz + z + 0.5, ",".join(tags)))
+        for i, (x, z, _) in enumerate(self.around(SPAWNS, 18)):
+            c.append("summon marker %.1f %d %.1f {Tags:[arena,arena_spawn%s]}" % (cx + x + 0.5, y0, cz + z + 0.5, ",fw" * (i % 4 == 0)))
         for d in DIRS.values():
-            c.append("summon marker %.1f %d %.1f {Tags:[arena,arena_gate,%s]}" % (cx + 14 * d[0] + 0.5, y0, cz + 14 * d[1] + 0.5, "gx" if d[0] == 0 else "gz"))
+            c.append("summon marker %.1f %d %.1f {Tags:[arena,arena_gate,%s]}" % (cx + 28 * d[0] + 0.5, y0, cz + 28 * d[1] + 0.5, "gx" if d[0] == 0 else "gz"))
         c += ["scoreboard objectives add arena dummy", "scoreboard players set #ten arena 10"]
         c += [f"scoreboard players set #{n} arena 0" for n in ("state", "wave")]
 
         here = "positioned %.1f %d %.1f" % (cx + 0.5, y0, cz + 0.5)
         lever = self.pos(0, 1, 0)
         on = "execute if score #state arena matches "
-        bars = {"gx": "~-1 ~ ~ ~1 ~2 ~", "gz": "~ ~ ~-1 ~ ~2 ~1"}
+        bars = {"gx": "~-2 ~ ~ ~2 ~3 ~", "gz": "~ ~ ~-2 ~ ~3 ~2"}
         rack = [
             "execute store result score #mobs arena if entity @e[tag=arena_mob]",
-            f"execute store result score #in arena {here} if entity @e[type=player,gamemode=!spectator,distance=..14]",
+            f"execute store result score #in arena {here} if entity @e[type=player,gamemode=!spectator,distance=..61]",
             # The level is the number of switches that are on (none counts as one).
             "scoreboard players set #level arena 0",
         ]
@@ -364,13 +435,14 @@ class Stadium:
         for level, waves in LEVELS.items():
             for v, wave in enumerate(waves):
                 code = "%d..%d" % (level * 10 + 1, level * 10 + 2) if len(waves) == 1 else str(level * 10 + v + 1)
-                for (mob, count), set_ in zip(wave, "qr"):
-                    rack.append(f"execute if score #wave arena matches {code} at @e[tag=arena_spawn,tag={set_}{count}] run summon {MOBS[mob]}")
+                for mob, count in wave:
+                    assert count <= SPAWNS
+                    rack.append(f"execute if score #wave arena matches {code} at @e[tag=arena_spawn,sort=random,limit={count}] run summon {MOBS[mob]}")
         rack += [
             "scoreboard players set #wave arena 0",
         ] + [f"{on}1 run data modify block {chest} Items set from block {barrel} Items" for chest, barrel in self.stock] + [
             f"{on}1 at @e[tag=arena_mob] run particle large_smoke ~ ~1 ~ 0.3 0.8 0.3 0.02 40",
-            f'{on}1 {here} run title @a[distance=..48] title ["Level ",{{score:{{name:"#level",objective:arena}}}}]',
+            f'{on}1 {here} run title @a[distance=..100] title ["Level ",{{score:{{name:"#level",objective:arena}}}}]',
             f"{on}1 run scoreboard players set #time arena 0",
             f"{on}1 run scoreboard players set #state arena 2",
             # The fight: state 2 until it is won (3) or lost (4).
@@ -380,10 +452,10 @@ class Stadium:
             f"{on}2 if score #time arena matches 2.. unless block {lever} lever[powered=true] run scoreboard players set #state arena 4",
             f"{on}4 as @e[tag=arena_mob] at @s run tp @s ~ -200 ~",
             f"{on}4 run kill @e[tag=arena_mob]",
-            f'{on}4 {here} run title @a[distance=..64] title "Defeat"',
-            f'{on}3 {here} run title @a[distance=..64] title "Victory"',
-            f"{on}3 {here} run playsound ui.toast.challenge_complete master @a[distance=..64]",
-            f"{on}3 at @e[tag=q4] run summon firework_rocket ~ ~1 ~ " +
+            f'{on}4 {here} run title @a[distance=..100] title "Defeat"',
+            f'{on}3 {here} run title @a[distance=..100] title "Victory"',
+            f"{on}3 {here} run playsound ui.toast.challenge_complete master @a[distance=..100]",
+            f"{on}3 at @e[tag=fw] run summon firework_rocket ~ ~1 ~ " +
             "{LifeTime:25,FireworksItem:{id:firework_rocket,components:{fireworks:{explosions:[{shape:star,colors:[I;16755200]}]}}}}",
         ]
         rack += [f"{on}3.. at @e[tag=arena_gate,tag={g}] run fill {box} air replace iron_bars" for g, box in bars.items()]
@@ -406,12 +478,12 @@ class Stadium:
         c.append(f"setblock {self.pos(-8, -4, -4)} redstone_block")
         c.append("gamerule command_block_output false")
         # A rebuild knocks the old fittings off the walls: sweep them up.
-        c += ["execute %s run kill @e[type=item,distance=..45,nbt={Item:{id:\"minecraft:%s\"}}]" % (here, i)
-              for i in ("torch", "red_banner", "stone_button", "oak_sign", "lantern", "lever")]
+        c += ["execute %s run kill @e[type=item,distance=..90,nbt={Item:{id:\"minecraft:%s\"}}]" % (here, i)
+              for i in ("torch", "red_banner", "oak_sign", "lantern", "lever", "brown_carpet")]
 
     def commands(self, only=()):
         """Everything, or just the named parts (the machine needs the booth's positions either way)."""
-        parts = [self.shell, self.gates, self.trim, self.booth] + [self.causeway] * bool(self.pier) + [self.shops, self.machine]
+        parts = [self.shell, self.gates, self.trim, self.obstacles, self.dome, self.booth] + [self.causeway] * bool(self.pier) + [self.shops, self.machine]
         assert all(a in [p.__name__ for p in parts] for a in only), "parts are: " + ", ".join(p.__name__ for p in parts)
         out = []
         for part in parts:
@@ -474,7 +546,7 @@ def main():
     if "--dry" in sys.argv:
         return
     m = MC()
-    area = "%d %d %d %d" % (cx - 56, cz - 56, cx + 75, cz + 56)  # kept loaded while building, so it works from anywhere
+    area = "%d %d %d %d" % (cx - 85, cz - 85, cx + 100, cz + 85)  # kept loaded while building, so it works from anywhere
     m.call("run_commands", {"commands": ["forceload add " + area], "quiet": True, "stop_on_error": False})
     bad = 0
     for i in range(0, len(c), 40):

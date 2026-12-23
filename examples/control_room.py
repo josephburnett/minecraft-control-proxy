@@ -110,7 +110,7 @@ FEATURES = {
         # hostile mobs die within RADIUS of anyone wearing a diamond helmet; `specimen`s are spared
         "tag @a remove mob_guard",
         # ... but not in or around the battle stadium, where the mobs are the point
-        "execute as @a if items entity @s armor.head minecraft:diamond_helmet positioned %d %d %d unless entity @s[distance=..75] run tag @s add mob_guard"
+        "execute as @a if items entity @s armor.head minecraft:diamond_helmet positioned %d %d %d unless entity @s[distance=..100] run tag @s add mob_guard"
         % (ARENA[0], ARENA[2], ARENA[1]),
     ] + [f"execute at @a[tag=mob_guard] run kill @e[type={k},tag=!specimen,distance=..{RADIUS}]" for k in HOSTILE]),
     2: (("Line sweeper", "stray carts"), True, False, [
