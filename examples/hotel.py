@@ -3,7 +3,8 @@
 
     make script NAME=hotel              build it (again)
     make script NAME=hotel ARGS=--dry   count the commands without running them
-    make script NAME=hotel ARGS=lift    rebuild only that part (parts: see PARTS at the end)
+    make script NAME=hotel ARGS=lift    rebuild only that part (parts: shell, openings, stairs, rooms, lobby,
+                                        restaurant, lift, doors, street, pool)
 
 It stands across a street from East Shore station's stairs, with the pool terrace on the
 far side, toward the sea. Along its length it is: stairs, two room bays, the lobby bay,
@@ -13,33 +14,23 @@ The lift is a booth in the middle bay on every floor and the roof: jump in it to
 floor, sneak to go down one (let go and sneak again for the next). Seventeen command blocks under the lobby floor move whoever does that.
 Every 30 seconds, open doors with nobody near them close. Beside every room door is a blank "Guest:" sign; a guest checks in by writing their name on it.
 """
-import sys
-
-from mcs import MC
+import kit
 
 X0, Z0, G = 742, 330, 71  # north-west corner of the outer wall, and the ground-floor block
 X1, Z1, TOP = X0 + 41, Z0 + 18, G + 15
 ROOMS, STAIRS, LOBBY = (6, 13, 30), (1, 37), (20, 28)  # first interior x of each bay, from X0
 WALLS = (5, 12, 19, 29, 36)
 LIFT = (X0 + 24, Z0 + 12)
-c = []
+site = kit.Site(X0, 0, Z0)  # x and z are measured from the corner, y is the world's
+c, fill, put = site.c, site.fill, site.put
 
 
 def floor(k):
     return G + 5 * k
 
 
-def fill(x1, y1, z1, x2, y2, z2, block):
-    c.append(f"fill {X0+x1} {y1} {Z0+z1} {X0+x2} {y2} {Z0+z2} {block}")
-
-
-def put(x, y, z, block):
-    c.append(f"setblock {X0+x} {y} {Z0+z} {block}")
-
-
 def sign(x, y, z, facing, *lines, glow=False):
-    text = ",".join('"%s"' % t for t in (list(lines) + ["", "", "", ""])[:4])
-    put(x, y, z, "spruce_wall_sign[facing=%s]{front_text:{%smessages:[%s]}}" % (facing, "has_glowing_text:1b," if glow else "", text))
+    site.sign(x, y, z, facing, *lines, wood="spruce", glow=glow)
 
 
 DOORS = []  # every door built: (x, y, z, kind, facing, hinge), for the door closer
@@ -205,9 +196,7 @@ def lift():
     c.append("scoreboard objectives add sneaked dummy")
     c.append("scoreboard objectives add lift dummy")
     c.append("scoreboard objectives add sneak dummy")
-    for i, command in enumerate(chain):
-        kind = "chain_command_block" if i else "repeating_command_block"
-        put(20 + i, G - 2, z + 1, "%s[facing=east]{Command:'%s',auto:1b}" % (kind, command))
+    site.rack(chain, (20, G - 2, z + 1), "east", auto=True, inline=True)
 
 
 def restaurant():
@@ -263,7 +252,7 @@ def doors():
     c.append(f"kill @e[type=marker,tag=hotel_door,x={X0-2},y={G-2},z={Z0-2},dx=46,dy=24,dz=23]")
     kinds = sorted({d[3:] for d in DOORS})
     for x, y, z, *kind in DOORS:
-        c.append(f"summon marker {X0+x+0.5} {y} {Z0+z+0.5} {{Tags:[hotel_door,hd{kinds.index(tuple(kind))}]}}")
+        c.append(f"summon marker {site.centre(x, y, z)} {{Tags:[hotel_door,hd{kinds.index(tuple(kind))}]}}")
     # Once every 30 seconds, so a door is not shut in the face of whoever just opened it:
     # the doorway markers are tagged `due` for one tick, and only then do the doors close.
     due = "execute if score #d lift matches 600.. run "
@@ -273,9 +262,7 @@ def doors():
             chain.append(f"execute at @e[tag=hd{i},tag=due] unless entity @a[distance=..2.5] run fill ~ ~{dy} ~ ~ ~{dy} ~ "
                          f"{kind}_door[half={half},facing={facing},hinge={hinge}] replace {kind}_door[open=true] strict")
     chain += ["tag @e[tag=hotel_door] remove due", due + "scoreboard players set #d lift 0"]
-    for i, command in enumerate(chain):
-        kind = "chain_command_block" if i else "repeating_command_block"
-        put(20 + i, G - 2, 15, "%s[facing=east]{Command:'%s',auto:1b}" % (kind, command))
+    site.rack(chain, (20, G - 2, 15), "east", auto=True, inline=True)
 
 
 def street():
@@ -332,21 +319,6 @@ def pool():
 
 
 PARTS = [shell, openings, stairs, rooms, lobby, restaurant, lift, doors, street, pool]  # in building order
-only = [a for a in sys.argv[1:] if not a.startswith("--")]
-assert all(a in [p.__name__ for p in PARTS] for a in only), "parts are: " + ", ".join(p.__name__ for p in PARTS)
-for part in PARTS:
-    if not only or part.__name__ in only:
-        part()
-assert max(map(len, c)) <= 256, max(c, key=len)
-print(len(c), "commands")
-if "--dry" in sys.argv:
-    sys.exit()
-m, bad = MC(), 0
-for i in range(0, len(c), 40):
-    r = m.call("run_commands", {"commands": c[i:i + 40], "quiet": True, "stop_on_error": False, "timeout_ms": 700})
-    for x in r["results"]:
-        out = str(x.get("output"))
-        if not x["success"] and not any(ok in out for ok in ("No blocks were filled", "Could not set", "already exists")):
-            bad += 1
-            print("FAILED", x["command"][:110], out[:140])
-print("built" if not bad else f"built, with {bad} failures")
+
+if __name__ == "__main__":
+    kit.build(PARTS, c)

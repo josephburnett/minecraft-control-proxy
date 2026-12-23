@@ -3,7 +3,7 @@
 
     make script NAME=mall                 build it (again)
     make script NAME=mall ARGS=--dry      count the commands without running them
-    make script NAME=mall ARGS=workshop   rebuild only that part (parts: see PARTS at the end)
+    make script NAME=mall ARGS=workshop   rebuild only that part (parts: site, shell, color, garden, workshop, petstore)
 
 The hotel's street turns north around the back of the station, and the mall stands on the
 far side of it, on ground levelled to the street. Inside the outer ring of shops a glass-
@@ -22,7 +22,8 @@ window, from barrels hidden under the floor, and then switches itself off.
 """
 import math
 import random
-import sys
+
+import kit
 
 X0, Z0, G = 794, 281, 71  # north-west corner of the outer wall, and the floor block (the street's level)
 N = 60  # the outer wall runs from 0 to N on both axes
@@ -30,31 +31,8 @@ SHOP, RING, EDGE = 12, 13, 18  # shop depth; the shop fronts; the garden's edge 
 SITE = (784, 275, 858, 345)  # the ground that is levelled: x1, z1, x2, z2
 ROAD = 787  # the centre line of the new street, running north from the hotel's
 WALL, TRIM, GLASS = "white_concrete", "gray_concrete", "glass"
-c = []
-
-
-def fill(u1, y1, v1, u2, y2, v2, block):
-    c.append(f"fill {X0+u1} {G+y1} {Z0+v1} {X0+u2} {G+y2} {Z0+v2} {block}")
-
-
-def put(u, y, v, block):
-    c.append(f"setblock {X0+u} {G+y} {Z0+v} {block}")
-
-
-def pos(u, y, v):
-    return f"{X0+u} {G+y} {Z0+v}"
-
-
-def big(x1, y1, z1, x2, y2, z2, block):
-    """A fill in world coordinates of any size: the game fills at most 32768 blocks at once."""
-    step = max(1, 32768 // ((x2 - x1 + 1) * (y2 - y1 + 1)))
-    for z in range(z1, z2 + 1, step):
-        c.append(f"fill {x1} {y1} {z} {x2} {y2} {min(z + step - 1, z2)} {block}")
-
-
-def sign(u, y, v, facing, *lines):
-    text = ",".join('"%s"' % t for t in (list(lines) + [""] * 4)[:4])
-    put(u, y, v, "oak_wall_sign[facing=%s]{front_text:{has_glowing_text:1b,messages:[%s]}}" % (facing, text))
+mall = kit.Site(X0, G, Z0)  # u (east) and v (south) are measured from the corner, y from the floor
+c, fill, put, pos, sign = mall.c, mall.fill, mall.put, mall.pos, mall.sign
 
 
 def sides():
@@ -65,9 +43,9 @@ def sides():
 def site():
     """Level the ground, and bring the street round the back of the station."""
     x1, z1, x2, z2 = SITE
-    big(x1, G + 1, z1, x2, G + 42, z2, "air")
-    big(x1, G - 9, z1, x2, G - 1, z2, "dirt replace #minecraft:replaceable")
-    big(x1, G, z1, x2, G, z2, "grass_block")
+    c.extend(kit.fills(x1, G + 1, z1, x2, G + 42, z2, "air"))
+    c.extend(kit.fills(x1, G - 9, z1, x2, G - 1, z2, "dirt replace #minecraft:replaceable"))
+    c.extend(kit.fills(x1, G, z1, x2, G, z2, "grass_block"))
     # the street: kerbs of stone brick, a carriageway five wide, a broken white line
     c.append(f"fill {ROAD-3} {G} {z1+2} {ROAD+3} {G} 322 stone_bricks")
     c.append(f"fill {ROAD-2} {G} {z1+3} {ROAD+2} {G} 322 gray_concrete")
@@ -211,7 +189,7 @@ def color():
 
 
 # The Workshop's stock: one barrel each, as (the sample shown above it, [(item, count, stacks), ...]).
-SMALL = {"honey_bottle", "egg", "ender_pearl", "snowball"}  # these stack to 16
+BY16 = {"honey_bottle", "egg", "ender_pearl", "snowball"}  # these stack to 16
 
 
 def one(item, count=64):
@@ -219,7 +197,7 @@ def one(item, count=64):
 
 
 def mix(*items):
-    return (items[0], [(i, 16 if i in SMALL else 64, 27 // len(items)) for i in items])
+    return (items[0], [(i, 16 if i in BY16 else 64, 27 // len(items)) for i in items])
 
 
 STOCK = [
@@ -294,24 +272,15 @@ def workshop():
     lever = pos(26, 2, 6)
     put(26, 2, 6, "lever[face=wall,facing=west]")
     sign(26, 3, 6, "west", "", "Restock")
-    on = f"execute if block {lever} lever[powered=true] run "
-    chain = [on + x for x in refill]
-    chain += [on + "execute as @e[tag=workshop_show] at @s run tp @s ~ -300 ~", on + "kill @e[tag=workshop_show]"] + [on + x for x in shows]
-    chain += [on + f"playsound block.barrel.close block @a {lever} 1 0.8", on + f"setblock {lever} lever[face=wall,facing=west]"]
-    rack(3, 3, 20, chain)
+    chain = refill + ["execute as @e[tag=workshop_show] at @s run tp @s ~ -300 ~", "kill @e[tag=workshop_show]"] + shows
+    chain += [f"playsound block.barrel.close block @a {lever} 1 0.8", f"setblock {lever} lever[face=wall,facing=west]"]
+    rack(3, 3, 20, chain, lever)
 
 
-def rack(u0, v0, width, chain):
-    """A chain of command blocks two under the floor, `width` to a row, running every tick."""
+def rack(u0, v0, width, chain, lever):
+    """A chain of command blocks two under the floor, `width` to a row, running every tick; each command only while the lever is on."""
     fill(u0, -3, v0, u0 + width - 1, -2, v0 + len(chain) // width, "stone")
-    for i, command in enumerate(chain):
-        row, col = divmod(i, width)
-        u = u0 + (col if row % 2 == 0 else width - 1 - col)
-        facing = "south" if col == width - 1 else "east" if row % 2 == 0 else "west"
-        assert "'" not in command
-        put(u, -2, v0 + row, ("chain_command_block" if i else "repeating_command_block") + f"[facing={facing}]")
-        c.append("data merge block %s {%sCommand:'%s'}" % (pos(u, -2, v0 + row), "auto:1b," if i else "", command))
-    put(u0, -3, v0, "redstone_block")  # power for the first block, put in last so that it notices
+    mall.rack(chain, (u0, -2, v0), "east", "south", width, power=True, prefix=f"execute if block {lever} lever[powered=true] run ")
     c.append("gamerule command_block_output false")
 
 
@@ -361,8 +330,8 @@ def petstore():
     put(59, 1, 12, "water_cauldron[level=3]")
     put(44, 1, 1, "water_cauldron[level=3]")  # nothing stands beside a fence: an animal would step up on it and over
     for kind, u, v in BIG + SMALL:
-        c.append(f"summon {kind} {X0+u}.5 {G+1} {Z0+v}.5")
-        c.append(f"execute positioned {X0+u}.5 {G+1} {Z0+v}.5 run tag @e[type={kind},distance=..1.5,limit=1,sort=nearest,tag=!petstore] add petstore")
+        c.append(f"summon {kind} {mall.centre(u, 1, v)}")
+        c.append(f"execute positioned {mall.centre(u, 1, v)} run tag @e[type={kind},distance=..1.5,limit=1,sort=nearest,tag=!petstore] add petstore")
     # fish tanks in the shop window, either side of the door
     for a, b, side in ((34, 37, 38), (43, 46, 42)):
         lo, hi = min(a, side), max(b, side) if side > b else b + 1
@@ -377,7 +346,7 @@ def petstore():
         put(u, 1, 12, plant)
     for u, kind, n in ((35, "tropical_fish", 6), (45, "axolotl", 3)):
         for i in range(n):
-            c.append("summon %s %d.5 %d %d.5 {FromBucket:1b,Tags:[petstore]}" % (kind, X0 + u + i % 2, G + 2, Z0 + 12))
+            c.append(f"summon {kind} {mall.centre(u + i % 2, 2, 12)} {{FromBucket:1b,Tags:[petstore]}}")
     # the counter along the north wall, a desk with a shopkeeper, and the Restock lever
     c.append(f"kill @e[type=item_frame,tag=petstore_label,{box}]")
     refill = []
@@ -395,46 +364,18 @@ def petstore():
     put(36, 2, 5, "lantern")
     put(38, 2, 5, "bell[attachment=floor,facing=north]")
     put(39, 2, 5, "potted_fern")
-    c.append("summon villager %d.5 %d %d.5 {NoAI:1b,Invulnerable:1b,Silent:1b,PersistenceRequired:1b,Tags:[petstore],Rotation:[0f,0f],"
-             'VillagerData:{profession:"minecraft:shepherd",level:2,type:"minecraft:plains"}}' % (X0 + 38, G + 1, Z0 + 4))
+    c.append(f"summon villager {mall.centre(38, 1, 4)} {{NoAI:1b,Invulnerable:1b,Silent:1b,PersistenceRequired:1b,Tags:[petstore],"
+             'Rotation:[0f,0f],VillagerData:{profession:"minecraft:shepherd",level:2,type:"minecraft:plains"}}')
     for u, v, y in ((34, 8, 1), (34, 8, 2), (34, 7, 1)):
         put(u, y, v, "hay_block")
     lever = pos(34, 2, 3)
     put(34, 2, 3, "lever[face=wall,facing=east]")
     sign(34, 3, 3, "east", "", "Restock")
-    on = f"execute if block {lever} lever[powered=true] run "
     c.append(f"kill @e[type=item,{box}]")  # what a rebuild knocked off: the old bell, the old signs
-    rack(36, 3, 12, [on + x for x in refill] + [on + f"playsound block.barrel.close block @a {lever} 1 0.8", on + f"setblock {lever} lever[face=wall,facing=east]"])
+    rack(36, 3, 12, refill + [f"playsound block.barrel.close block @a {lever} 1 0.8", f"setblock {lever} lever[face=wall,facing=east]"], lever)
 
 
 PARTS = [site, shell, color, garden, workshop, petstore]
 
-
-def main():
-    from mcs import MC
-    only = [a for a in sys.argv[1:] if not a.startswith("--")]
-    assert all(a in [p.__name__ for p in PARTS] for a in only), "parts are: " + ", ".join(p.__name__ for p in PARTS)
-    for part in PARTS:
-        if not only or part.__name__ in only:
-            part()
-    assert max(map(len, c)) <= 256, "a command is too long for the game: " + max(c, key=len)
-    print(f"{len(c)} commands")
-    if "--dry" in sys.argv:
-        return
-    m = MC()
-    area = "%d %d %d %d" % SITE  # kept loaded while building, so it works from anywhere
-    m.call("run_commands", {"commands": ["forceload add " + area], "quiet": True, "stop_on_error": False})
-    bad = 0
-    for i in range(0, len(c), 40):
-        r = m.call("run_commands", {"commands": c[i:i + 40], "quiet": True, "stop_on_error": False, "timeout_ms": 1200})
-        for x in r["results"]:
-            out = str(x.get("output"))
-            if not x["success"] and not any(ok in out for ok in ("No blocks were filled", "Could not set the block", "No entity was found", "already")):
-                bad += 1
-                print("FAILED", x["command"][:100], out[:120])
-    m.call("run_commands", {"commands": ["forceload remove " + area], "quiet": True, "stop_on_error": False})
-    print("built" if not bad else f"built, with {bad} failures")
-
-
 if __name__ == "__main__":
-    main()
+    kit.build(PARTS, c, timeout=1200, load=["%d %d %d %d" % SITE])  # the site is kept loaded while building, so it works from anywhere

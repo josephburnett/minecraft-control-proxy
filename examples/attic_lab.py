@@ -1,19 +1,20 @@
 """Fit out the timber house's attic (see house.py) as a mad scientist's laboratory.
 
+    make script NAME=attic_lab            fit it out (again)
+    make script NAME=attic_lab ARGS=dry   compile the blocks without building them (the proxy's dry run)
+
 Brewing bench, tesla coils, a specimen tank, a redstone console, an enchanting corner, and
-reagents in the first attic barrel. `python3 examples/attic_lab.py dry` compiles only.
+reagents in the first attic barrel. The blocks go through the proxy's `build` tool; the
+specimen (a slime tagged `specimen`) and the stock are commands.
 """
 import json
 import sys
 
-from mcs import MC
+import kit
 
 Y = 74  # attic floor level (the floor blocks are at 73)
-pts = []
-
-
-def put(x, y, z, block):
-    pts.append({"pos": {"x": x, "y": y, "z": z}, "block": block})
+shapes = kit.Shapes()
+put = shapes.put
 
 
 # brewing bench along the north slope
@@ -70,17 +71,12 @@ stock = {
 specimen = ('summon minecraft:slime 592.5 74 319.5 {Size:0,NoAI:1b,PersistenceRequired:1b,Silent:1b,'
             'CustomName:"Specimen 7",Tags:["specimen"]}')
 
-m = MC()
-dry = len(sys.argv) > 1
-r = m.call("build", {"shapes": [{"shape": "blocks", "blocks": pts}], "verify": True, "dry_run": dry})
-r.pop("commands", None)
-print(json.dumps(r))
-if not dry:
-    cmds = ["kill @e[tag=specimen]", specimen]
-    for (x, y, z), items in stock.items():
-        cmds += [f"item replace block {x} {y} {z} container.{i} with minecraft:{it}" for i, it in enumerate(items)]
-    r = m.call("run_commands", {"commands": cmds, "quiet": True, "stop_on_error": False, "timeout_ms": 1000})
-    print(r["summary"])
-    for c in r["results"]:
-        if not c["success"]:
-            print("  FAILED", c["command"][:90], c.get("output"))
+
+if __name__ == "__main__":
+    dry = len(sys.argv) > 1
+    print(json.dumps(shapes.build(dry)))
+    if not dry:
+        cmds = ["kill @e[tag=specimen]", specimen]
+        for (x, y, z), items in stock.items():
+            cmds += [f"item replace block {x} {y} {z} container.{i} with minecraft:{it}" for i, it in enumerate(items)]
+        kit.run(cmds, timeout=1000)

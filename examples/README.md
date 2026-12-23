@@ -1,0 +1,196 @@
+# The build scripts
+
+Each script here builds one thing in the world, from nothing or again over what is there, by
+sending chat commands through the running proxy (`make run`). They share `kit.py`. `mcs.py` is
+the small client for the proxy's tools.
+
+    make script NAME=<script>                  build it (again)
+    make script NAME=<script> ARGS=--dry       count its commands, send nothing
+    make script NAME=<script> ARGS=<part>      rebuild only that part (where the script has parts)
+    make check-scripts                         build every script offline, against no game, and check its commands
+
+A rebuild is the repair: building is repeatable, and each part puts back what it owns. When
+something is broken, rebuild the part it belongs to. Everything below is taken from the
+scripts; when you change one, change its entry here.
+
+## What exists
+
+Coordinates are x y z, or x z for areas; "kept loaded while building" means the script forceloads
+that area for the build and lets it go afterwards.
+
+### House (`house.py`)
+The half-timbered house: outer walls x 586..600, z 312..322, ground floor block y 65; three levels,
+a balcony, an attic. Built with the proxy's `build` tool (shapes, checked after building). No parts:
+`make script NAME=house`; `ARGS=dry` compiles it only.
+The house has since been lived in and changed by hand, so do not rebuild it to repair it: that would
+undo those changes and may empty its chests. Compare it with `structures/timber-house.schem` and put
+back single blocks instead; save that file again after a deliberate change.
+
+### Attic lab (`attic_lab.py`)
+The house's attic (floor y 74) fitted out as a laboratory: brewing bench, tesla coils, specimen
+tank, console, enchanting corner. Owns the slime `Specimen 7`, tag `specimen` (the cat machine and
+the mob guard leave that tag alone). Stocks the two brewing stands at 594 75 314 and 595 75 314
+and the barrel at 588 74 314 (the Control Room's "Refill house" refills these too). No parts:
+`make script NAME=attic_lab`; `ARGS=dry` compiles the blocks only.
+
+### Brook (`brook.py`)
+A trench that takes the stream from x 597 east to the inlet at x 626 (z 330..334), its water
+stepping down from y 65 to sea level, 62; a dam at 597 66 333. It reads the ground first (the
+`blocks` tool) to decide where a bed or bank is needed. `make script NAME=brook`; `ARGS=dry` prints the plan.
+
+### Cat machine (`cat_machine.py`)
+A basement under the house (inside x 590..598, z 314..318, floor y 60) whose command blocks turn
+every mob in the yard (x 584..605, y 55..95, z 308..328) into a cat, up to 16 cats. Removes the
+yard's gates. Objective `yard`; tags `cat_check`, `catify`.
+Rack: one row of 8 at y 61, z 318, from x 590 east; its redstone block at 590 60 318.
+No parts: `make script NAME=cat_machine`.
+
+### Control Room (`control_room.py`)
+Behind the house: walls x 586..600, z 290..305, floor y 64. Six switch positions on the console
+wall (z 297), at x 588, 590, ... 598: switch 1 Mob guard, 2 Refill house (runs once per switching
+on), 3 Line sweeper, 4..6 spare. Tags: `mob_guard` (players), `ridden` (minecarts). The mob guard
+spares the tag `specimen` and anything within 100 blocks of the stadium. Stock barrels on the south
+wall, x 589..596, y 65, z 304, one per house container.
+Racks: behind the glass, one per switch at its x, columns of six (y 65..70) snaking north from z 296;
+a rack holds 36. **Forceloaded for good: 588 290 598 297** (the racks).
+`make script NAME=control_room` rebuilds all of it and resets every lever and stock barrel;
+`ARGS=--switch=N` installs only switch N.
+
+### Railway (`railway.py`)
+Elevated stations, floor 6 above the ground block: Home (613 311, ground y 63), East Shore
+(770 311, 71), West Shore (462 452, 69), Badlands (190 -297, 70). Lines: Home E to East Shore W,
+Home S to West Shore E, Home N to Badlands E (a high line, track bed at y 87). Each used face has
+four command blocks under the floor between its tracks, from four blocks out toward the centre,
+which hand out and collect carts (`Invulnerable` minecarts).
+Kept loaded while building: each station and line arm, 16 blocks around; afterwards the Control
+Room's racks are loaded again (`ARGS=--keep-loaded` leaves everything loaded).
+`ARGS='Home "West Shore"'` builds only those stations and the line between them.
+
+### East Shore Hotel (`hotel.py`)
+North-west corner 742 330, ground floor block y 71, 42 x 19, roof y 86; the street to the north,
+the pool terrace to the south. Parts: shell, openings, stairs, rooms, lobby, restaurant, lift, doors,
+street, pool. Objectives `lift`, `sneak`, `sneaked` (the door closer counts `#d` in `lift`); tags
+`hotel_door`, `hd0`..`hd5`, `due`.
+Racks, under the lobby floor at y 69, one row each from x 762 east, running without power:
+the lift (17 blocks) at z 343, the door closer at z 345.
+
+### East Shore Mall (`mall.py`)
+Outer wall x 794..854, z 281..341, floor y 71, on ground levelled over 784 275 .. 858 345 (kept
+loaded while building). Parts: site, shell, color, garden, workshop, petstore. Tags `workshop`,
+`workshop_show` (item frames), `petstore` (animals, fish, the shopkeeper), `petstore_label`.
+Racks, two under the floor at y 69, rows running south from z 284, each command run only while the
+shop's Restock lever is on: the Workshop's from x 797 (20 to a row), the Pet Store's from x 830
+(12 to a row); redstone blocks under their first blocks.
+
+### West Shore Arena (`stadium.py`)
+Centre 363 456, walking level y 71, main gate and booth to the east; the iron cage over it has
+radius 60. Parts: shell, gates, trim, obstacles, dome, booth, causeway, shops, machine (the
+machine needs the booth's switches, which are worked out either way). The path to West Shore
+station is built with a full build only. Objective `arena`; tags `arena_mob`, `arena`,
+`arena_spawn`, `fw`, `arena_gate`, `gx`, `gz`.
+Rack: under the sand at y 68, from 355 68 452, 16 to a row, rows running south; its redstone block
+at 355 67 452. Kept loaded while building: 278 371 463 541.
+
+### Badlands test range (`bunker.py`)
+The bunker's middle 184 -438 (ground block y 70), its control room below; the launch pad at
+184 72 -482; the volcano at 215 -492 (foot y 70, rim y 86) with a village south of it. The
+volcano's box, 196 60 -516 .. 246 91 -452, is copied 120 blocks down and put back each time it is
+armed. Parts: bunker, pad, volcano, machine. Objective `range` (`#armed`, `#fly`, `#vol`, `#setup`,
+`#busy`, `#m`, `#n`, `#c20`, `#c80`, and the score of each volcano bomb). Tags: `rocket`,
+`rocket_<piece>` (one per display entity), `stage`, `capsule`, `rocket_seat`, `rider` (the pilot),
+`bomb`, `new`, `south`, `hit`.
+Rack: behind the control room's north wall at y 63, from 178 63 -449, 12 to a row, rows running
+north; its redstone block at 178 62 -449. Kept loaded while building: 164 -516 246 -426.
+To add a setup: a slot in SETUPS and its commands in `machine()`.
+
+## How to add a new build
+
+Copy the shape of an existing script (`cat_machine.py` is the smallest, `hotel.py` a typical one):
+
+```python
+#!/usr/bin/env python3
+"""Build the <thing>: one line on what it is.
+
+    make script NAME=<name>              build it (again)
+    make script NAME=<name> ARGS=--dry   count the commands without running them
+    make script NAME=<name> ARGS=<part>  rebuild only that part (parts: walls, machine)
+
+What a player sees and does, and anything a maintainer needs to know.
+"""
+import kit
+
+X, Y, Z = 600, 64, 300  # the site, at the top, so it can be moved
+site = kit.Site(X, Y, Z)  # coordinates below are measured from here
+c, fill, sign = site.c, site.fill, site.sign
+
+
+def walls():
+    fill(0, 0, 0, 8, 4, 8, "stone_bricks hollow")
+    sign(4, 2, -1, "north", "", "My build")
+
+
+def machine():
+    c.append("scoreboard objectives add mybuild dummy")
+    fill(0, -3, 0, 7, -2, 1, "stone")  # whatever rack was there before
+    site.rack(["say tick"], (0, -2, 0), "east", "south", 8, power=True)
+    c.append("gamerule command_block_output false")
+
+
+PARTS = [walls, machine]  # in building order
+
+if __name__ == "__main__":
+    kit.build(PARTS, c, load=[f"{X-16} {Z-16} {X+24} {Z+24}"])
+```
+
+- One function per part, named as it is typed after `ARGS=`. A part puts back everything it
+  owns, so rebuilding it is the repair.
+- `kit.Site` collects commands with coordinates measured from an origin (`fill`, `put`, `pos`,
+  `centre`, `sign`, `rack`); anything in world coordinates can go straight into `c`.
+- `kit.rack(chain, start, along, then, width, ...)` lays out a chain of command blocks: a
+  repeating block (or `first=`) and chain blocks after it, `width` to a row, every other row back
+  the other way. The first block runs only while powered unless `auto=True`; `power=True` puts a
+  redstone block under it, last. `inline=True` writes each command into its setblock instead of a
+  `data merge` of its own; `prefix=` goes before every command.
+- `kit.build` runs the parts named on the command line (or all) and hands the commands to
+  `kit.run`, which checks the 256-character limit, honours `--dry`, keeps the `load` areas loaded
+  while building, sends 40 commands at a time and prints the failures that matter.
+- Take an objective and entity tags of your own, not in the list above, and add the build here.
+- Run `make check-scripts` before building for real.
+
+## Things learned about commands
+
+- Every chat command must be at most 256 characters; `kit.run` refuses to send a longer one.
+  A rack's command is set by a `data merge` of its own unless `inline`, so the setblock and the
+  command count against the limit separately.
+- A command block's command is written inside `'...'`, so it cannot contain a `'`; `kit.rack`
+  refuses one.
+- Put the redstone block that powers a rack in last, so that the first block notices. The cat
+  machine sets stone there first, then the redstone block.
+- A lever placed already on powers nothing until its block changes, so the block under it is
+  swapped once the lever and lamp are in place (Control Room).
+- The Control Room's racks sit in chunks that are kept loaded, so that its features work for
+  everyone, everywhere. The bigger builds keep their site loaded while they are built, so that a
+  build works from anywhere (`load=` in `kit.run`).
+- The game fills at most 32768 blocks at once (`kit.fills` cuts bigger fills into slices); the
+  volcano's copy is cloned eight layers at a time for the same reason.
+- `/fill` reports "No blocks were filled" when nothing changed, `/setblock` "Could not set the
+  block", a kill that finds nothing "No entity was found": all counted as failures by the game, all
+  harmless on a rebuild (`kit.HARMLESS`).
+- In this game version an entity's block state is `{id:"minecraft:x",properties:{...}}`, not the
+  `x[...]` of a setblock: `kit.state()` turns one into the other.
+- The middle of block n is n + 0.5, also when n is negative: write `kit.centre(x, y, z)`, never
+  `f"{x}.5"`.
+- A player who leaves the game while riding takes the vehicle entity with them, so the rocket makes
+  a new seat when it is armed if the old one is gone. A rider sits a little below what they ride.
+- A cart's own data does not list a player riding it; riders are found from their side
+  (`on passengers on vehicle`).
+- Items and experience orbs have `Health` too, so "has Health" needs a list of types left out;
+  a tamed animal has an `Owner`.
+- Without a `minecraft:dig_cooldown` memory a summoned warden digs itself away at once.
+- Replacing a door's halves with `fill ... replace <door>[open=true]` needs `strict`: without it
+  each half copies "open" back from the other.
+- Flowing water travels seven blocks on the level, then needs a drop.
+- Mobs to be removed are teleported out of sight before they are killed, so nothing they drop is
+  left behind; a rebuild knocks old fittings off the walls, so their items are swept up after.
+- An animal steps up on anything standing beside a fence and over it; frogs and goats jump fences;
+  cats and foxes hunt rabbits and chickens.

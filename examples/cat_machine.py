@@ -12,7 +12,7 @@ the yard, further mobs simply vanish, so the yard cannot fill up without end.
 The basement is reached by the trapdoor and ladder in the north-east corner of the ground
 floor. The yard's gates are taken out, since nothing that walks in stays what it was.
 """
-import sys
+import kit
 
 YARD = "x=584,y=55,z=308,dx=21,dy=40,dz=20"  # inside the fence, from under the house to over its roof
 CATS = 16
@@ -46,11 +46,7 @@ def commands():
         "scoreboard objectives add yard dummy",
     ]
     # the machine: a row of command blocks on the floor, the first one powered from beneath
-    for i, command in enumerate(CHAIN):
-        p = f"{x1 + i} 61 {z2}"
-        assert "'" not in command
-        c.append(f"setblock {p} {'chain_command_block' if i else 'repeating_command_block'}[facing=east]")
-        c.append("data merge block %s {%sCommand:'%s'}" % (p, "auto:1b," if i else "", command))
+    c += kit.rack(CHAIN, (x1, 61, z2), "east")
     c.append(f"setblock {x1} 60 {z2} stone")
     c.append(f"setblock {x1} 60 {z2} redstone_block")  # put in last, so that the first block notices
     c.append(f'setblock {x1} 62 {z2} oak_sign[rotation=8]{{front_text:{{has_glowing_text:1b,messages:["","Cat machine","",""]}}}}')
@@ -59,19 +55,5 @@ def commands():
     return c
 
 
-def main():
-    from mcs import MC
-    c = commands()
-    assert max(map(len, c)) <= 256, "a command is too long for the game: " + max(c, key=len)
-    print(f"{len(c)} commands")
-    if "--dry" in sys.argv:
-        return
-    r = MC().call("run_commands", {"commands": c, "quiet": True, "stop_on_error": False, "timeout_ms": 1500})
-    bad = [x for x in r["results"] if not x["success"] and not any(ok in str(x.get("output")) for ok in ("No blocks were filled", "Could not set the block", "already"))]
-    for x in bad:
-        print("FAILED", x["command"][:100], str(x.get("output"))[:120])
-    print("built" if not bad else f"built, with {len(bad)} failures")
-
-
 if __name__ == "__main__":
-    main()
+    kit.run(commands(), timeout=1500)

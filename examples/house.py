@@ -1,25 +1,25 @@
 """A half-timbered house: three levels, four beds, storage, workshop corner, balcony.
 
+    make script NAME=house             build it (again)
+    make script NAME=house ARGS=dry    compile it without building (the proxy's dry run)
+
 Written for one site (flat ground at y=64-65); move X0/X1/Z0/Z1/F to build elsewhere.
-`python3 examples/house.py dry` compiles without building.
+It is made with the proxy's `build` tool, which turns shapes into commands and checks the result.
 """
-import json, sys
-from mcs import MC
+import json
+import sys
+
+import kit
+
 X0, X1, Z0, Z1 = 586, 600, 312, 322      # outer walls
 F = 65                                    # ground floor block level
-S = []
-def box(a, b, block):  S.append({"shape": "box", "from": P(*a), "to": P(*b), "block": block})
-def P(x, y, z): return {"x": x, "y": y, "z": z}
-pts = []
-def put(x, y, z, block): pts.append({"pos": P(x, y, z), "block": block})
-def flush():
-    global pts
-    if pts: S.append({"shape": "blocks", "blocks": pts}); pts = []
+shapes = kit.Shapes()
+box, put = shapes.box, shapes.put
 
 # site
 box((X0, 61, Z0), (X1, 64, Z1), "stone_bricks")
 box((X0 - 2, 66, Z0 - 2), (X1 + 2, 83, Z1 + 4), "air")
-S.append({"shape": "hollow_box", "from": P(X0, F, Z0), "to": P(X1, 73, Z1), "block": "stone_bricks", "inner": "air"})
+box((X0, F, Z0), (X1, 73, Z1), "stone_bricks", shape="hollow_box", inner="air")
 box((X0 + 1, F, Z0 + 1), (X1 - 1, F, Z1 - 1), "oak_planks")
 box((X0 + 1, 69, Z0 + 1), (X1 - 1, 69, Z1 - 1), "spruce_planks")
 box((X0 + 1, 73, Z0 + 1), (X1 - 1, 73, Z1 - 1), "spruce_planks")
@@ -102,10 +102,9 @@ box((599, 70, 316), (599, 74, 316), "ladder[facing=west]")
 box((588, 74, 314), (591, 74, 314), "barrel[facing=south]")
 put(588, 74, 320, "chest[facing=north]"); put(590, 74, 320, "chest[facing=north]")
 for x in (590, 596): put(x, 78, 317, "lantern[hanging=true]")
-flush()
-m = MC()
-if len(sys.argv) > 1:
-    print(m.call("run_commands", {"commands": ["difficulty"]})["results"][0]["output"])
-r = m.call("build", {"shapes": S, "verify": True, "dry_run": len(sys.argv) > 1})
-r.pop("commands", None)
-print(json.dumps(r)[:1500])
+
+if __name__ == "__main__":
+    dry = len(sys.argv) > 1
+    if dry:
+        print(kit.mc().call("run_commands", {"commands": ["difficulty"]})["results"][0]["output"])
+    print(json.dumps(shapes.build(dry))[:1500])

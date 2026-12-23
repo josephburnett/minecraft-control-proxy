@@ -26,7 +26,8 @@ tunnel climb to the stands. The command blocks are under the sand.
 A rebuild ends any fight in progress and sets the level back to 1.
 """
 import math
-import sys
+
+import kit
 
 SITE = (363, 456, 71, "E")  # centre x and z, the level you walk on, and the side the main gate and booth face
 DEPTH, PIER = 25, 23  # how far down the foundation goes (to the sea bed), and the length of the causeway to the shore
@@ -122,26 +123,15 @@ def runs(cells):
     return tuple(map(tuple, out))
 
 
-class Stadium:
+class Stadium(kit.Site):
+    """The stadium's commands: x and z are measured from the centre, y from the level you walk on."""
+
     def __init__(self, cx, cz, y0, main, depth=DEPTH, pier=PIER):
-        self.cx, self.cz, self.y0, self.main, self.depth, self.pier = cx, cz, y0, main, depth, pier
-        self.c = []
+        super().__init__(cx, y0, cz)
+        self.main, self.depth, self.pier = main, depth, pier
 
-    # -- placing blocks: x and z are measured from the centre, y from the level you walk on
-
-    def fill(self, x1, y1, z1, x2, y2, z2, block):
-        x1, x2, y1, y2, z1, z2 = *sorted((x1, x2)), *sorted((y1, y2)), *sorted((z1, z2))
-        slab = (x2 - x1 + 1) * (y2 - y1 + 1)
-        step = max(1, 32768 // slab)  # the game fills at most 32768 blocks at once
-        for z in range(z1, z2 + 1, step):
-            self.c.append("fill %d %d %d %d %d %d %s" % (
-                self.cx + x1, self.y0 + y1, self.cz + z, self.cx + x2, self.y0 + y2, self.cz + min(z + step - 1, z2), block))
-
-    def put(self, x, y, z, block):
-        self.c.append("setblock %d %d %d %s" % (self.cx + x, self.y0 + y, self.cz + z, block))
-
-    def pos(self, x, y, z):
-        return "%d %d %d" % (self.cx + x, self.y0 + y, self.cz + z)
+    def fill(self, x1, y1, z1, x2, y2, z2, block):  # the gate frames give the corners in any order
+        super().fill(min(x1, x2), min(y1, y2), min(z1, z2), max(x1, x2), max(y1, y2), max(z1, z2), block)
 
     def ring(self, inner, outer, y1, y2, block):
         """Every column further than `inner` from the centre and no further than `outer`."""
@@ -207,7 +197,7 @@ class Stadium:
             for t in (-2, 0, 2):
                 f.put(57, t, 7, f"red_wall_banner[facing={f.out}]")
             if face == self.main:
-                f.put(57, 0, 4, sign("oak", f.out, *NAME))
+                f.put(57, 0, 4, kit.sign(f.out, *NAME))
             for r in range(33, 56, 6):
                 f.put(r, 0, 3, "lantern[hanging=true]")
             for side in (-1, 1):  # stairs from the tunnel up to the walkway
@@ -312,7 +302,7 @@ class Stadium:
         f.fill(57, 9, 5, 60, 20, 5, "deepslate_brick_slab")
         for t in (12, 17):
             f.put(59, t, 4, "lantern[hanging=true]")
-        f.put(58, 14, 3, sign("oak", f.out, "", "Level"))
+        f.put(58, 14, 3, kit.sign(f.out, "", "Level"))
         # Ten switches in a row, a light above each; the first is at the left as you face them.
         self.switches = [f.pos(58, 19 - i, 1) for i in range(10)]
         self.lamps = [f.pos(57, 19 - i, 2) for i in range(10)]
@@ -352,7 +342,7 @@ class Stadium:
                     f.fill(r, t, 0, r, t, 5, DARK)
                     f.put(r, t, 6, "campfire")
             f.fill(a + 1, -1, 0, a + 1, 1, 2, "air")  # the doorway
-            f.put(a, 0, 3, sign("oak", f.back, "", name))
+            f.put(a, 0, 3, kit.sign(f.back, "", name))
             for t in (-5, 5):
                 f.fill(a + 4, t, 2, a + 8, t, 3, "iron_bars")
             for r in (a + 4, a + 8):
@@ -397,17 +387,16 @@ class Stadium:
                 self.stock.append((chest, barrel))
 
     def machine(self):
-        cx, cz, y0 = self.cx, self.cz, self.y0
         c = self.c
         c += ["kill @e[tag=arena_mob]", "kill @e[type=marker,tag=arena]"]
         for i, (x, z, _) in enumerate(self.around(SPAWNS, 18)):
-            c.append("summon marker %.1f %d %.1f {Tags:[arena,arena_spawn%s]}" % (cx + x + 0.5, y0, cz + z + 0.5, ",fw" * (i % 4 == 0)))
+            c.append("summon marker %s {Tags:[arena,arena_spawn%s]}" % (self.centre(x, 0, z), ",fw" * (i % 4 == 0)))
         for d in DIRS.values():
-            c.append("summon marker %.1f %d %.1f {Tags:[arena,arena_gate,%s]}" % (cx + 28 * d[0] + 0.5, y0, cz + 28 * d[1] + 0.5, "gx" if d[0] == 0 else "gz"))
+            c.append("summon marker %s {Tags:[arena,arena_gate,%s]}" % (self.centre(28 * d[0], 0, 28 * d[1]), "gx" if d[0] == 0 else "gz"))
         c += ["scoreboard objectives add arena dummy", "scoreboard players set #ten arena 10"]
         c += [f"scoreboard players set #{n} arena 0" for n in ("state", "wave")]
 
-        here = "positioned %.1f %d %.1f" % (cx + 0.5, y0, cz + 0.5)
+        here = "positioned " + self.centre(0, 0, 0)
         lever = self.pos(0, 1, 0)
         on = "execute if score #state arena matches "
         bars = {"gx": "~-2 ~ ~ ~2 ~3 ~", "gz": "~ ~ ~-2 ~ ~3 ~2"}
@@ -465,29 +454,21 @@ class Stadium:
             f"{on}3.. run scoreboard players set #state arena 0",
         ]
         # The rack: one chain under the sand, sixteen to a row, turning at the end of each.
-        width = 16
         self.fill(-8, -4, -4, 7, -3, 3, DARK)  # whatever rack was there before
-        for i, command in enumerate(rack):
-            row, col = divmod(i, width)
-            x = -8 + (col if row % 2 == 0 else width - 1 - col)
-            facing = "south" if col == width - 1 else "east" if row % 2 == 0 else "west"
-            kind = "chain_command_block" if i else "repeating_command_block"
-            assert "'" not in command
-            c.append(f"setblock {self.pos(x, -3, row - 4)} {kind}[facing={facing}]")
-            c.append("data merge block %s {%sCommand:'%s'}" % (self.pos(x, -3, row - 4), "auto:1b," if i else "", command))
         # The first block runs every tick while powered; the power goes in last, so it notices.
-        c.append(f"setblock {self.pos(-8, -4, -4)} redstone_block")
+        self.rack(rack, (-8, -3, -4), "east", "south", 16, power=True)
         c.append("gamerule command_block_output false")
         # A rebuild knocks the old fittings off the walls: sweep them up.
         c += ["execute %s run kill @e[type=item,distance=..90,nbt={Item:{id:\"minecraft:%s\"}}]" % (here, i)
               for i in ("torch", "red_banner", "oak_sign", "lantern", "lever", "brown_carpet")]
 
+    def parts(self):
+        return [self.shell, self.gates, self.trim, self.obstacles, self.dome, self.booth] + [self.causeway] * bool(self.pier) + [self.shops, self.machine]
+
     def commands(self, only=()):
         """Everything, or just the named parts (the machine needs the booth's positions either way)."""
-        parts = [self.shell, self.gates, self.trim, self.obstacles, self.dome, self.booth] + [self.causeway] * bool(self.pier) + [self.shops, self.machine]
-        assert all(a in [p.__name__ for p in parts] for a in only), "parts are: " + ", ".join(p.__name__ for p in parts)
         out = []
-        for part in parts:
+        for part in self.parts():
             self.c = []
             part()
             if not only or part.__name__ in only:
@@ -519,11 +500,6 @@ class Frame:
         return self.s.pos(x, y, z)
 
 
-def sign(wood, facing, *lines):
-    text = ",".join('"%s"' % t for t in (list(lines) + [""] * 4)[:4])
-    return "%s_wall_sign[facing=%s]{front_text:{has_glowing_text:1b,messages:[%s]}}" % (wood, facing, text)
-
-
 def path():
     """From the end of the causeway along the shore to the foot of West Shore station's stairs."""
     c = []
@@ -537,29 +513,9 @@ def path():
     return c
 
 
-def main():
-    from mcs import MC
-    cx, cz = SITE[:2]
-    only = [a for a in sys.argv[1:] if not a.startswith("--")]
-    c = Stadium(*SITE).commands(only) + ([] if only else path())
-    assert max(map(len, c)) <= 256, "a command is too long for the game: " + max(c, key=len)
-    print(f"{len(c)} commands")
-    if "--dry" in sys.argv:
-        return
-    m = MC()
-    area = "%d %d %d %d" % (cx - 85, cz - 85, cx + 100, cz + 85)  # kept loaded while building, so it works from anywhere
-    m.call("run_commands", {"commands": ["forceload add " + area], "quiet": True, "stop_on_error": False})
-    bad = 0
-    for i in range(0, len(c), 40):
-        r = m.call("run_commands", {"commands": c[i:i + 40], "quiet": True, "stop_on_error": False, "timeout_ms": 700})
-        for x in r["results"]:
-            out = str(x.get("output"))
-            if not x["success"] and not any(ok in out for ok in ("No blocks were filled", "Could not set the block", "No entity was found", "already")):
-                bad += 1
-                print("FAILED", x["command"][:90], out[:120])
-    m.call("run_commands", {"commands": ["forceload remove " + area], "quiet": True, "stop_on_error": False})
-    print("built" if not bad else f"built, with {bad} failures")
-
-
 if __name__ == "__main__":
-    main()
+    stadium = Stadium(*SITE)
+    only = kit.chosen([p.__name__ for p in stadium.parts()])
+    cx, cz = SITE[:2]
+    area = "%d %d %d %d" % (cx - 85, cz - 85, cx + 100, cz + 85)  # kept loaded while building, so it works from anywhere
+    kit.run(stadium.commands(only) + ([] if only else path()), load=[area])

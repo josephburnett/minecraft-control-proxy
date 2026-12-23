@@ -5,6 +5,8 @@
     make script NAME=railway ARGS=--dry   count the commands without running them
     make script NAME=railway ARGS='Home "West Shore"'
                                           build only those stations and the line between them
+    make script NAME=railway ARGS=--keep-loaded
+                                          leave the building site's chunks loaded afterwards
 
 To extend the network, add a station to STATIONS and a line to LINES, then run it
 again: building is repeatable, and what is already there is simply rebuilt.
@@ -27,9 +29,8 @@ The pattern
            clear. On arrival an activator rail sets the rider down and the empty
            cart is removed. Nothing outside the world takes part.
 """
-import sys
-
-from mcs import MC
+import kit
+from control_room import RACKS
 
 STATIONS = {
     # name: centre x, centre z, y of the ground's top block
@@ -133,8 +134,7 @@ def station(name, faces):
         ]
     for face in DIRS:
         f = Frame(cx, cz, face)
-        sign = '%s_wall_sign[facing=%s]{front_text:{messages:["","%s","Station",""]}}'
-        c.append(f.set(1, 0, d + 2, sign % ("spruce", f.out, name)))
+        c.append(f.set(1, 0, d + 2, kit.sign(f.out, "", name, "Station", wood="spruce", glow=False)))
         gaps = {-1, 0, 1} if face in faces else set()
         if face == "S":
             gaps |= {3, 4}
@@ -166,11 +166,9 @@ def bays(f, d, dest):
         f.set(5, 1, d, "redstone_block"),
         f.set(5, 1, d + 1, rail % "true"),
     ]
-    text = '{front_text:{messages:["To","%s","","Sit in the cart"]}}' % dest
-    c += [
-        f.set(2, 2, d + 2, "spruce_wall_sign[facing=%s]%s" % (f.right, text)),
-        f.set(2, 0, d + 2, "spruce_wall_sign[facing=%s]%s" % (f.left, text)),
-    ]
+    text = ("To", dest, "", "Sit in the cart")
+    c += [f.set(2, 2, d + 2, kit.sign(f.right, *text, wood="spruce", glow=False)),
+          f.set(2, 0, d + 2, kit.sign(f.left, *text, wood="spruce", glow=False))]
     # arrival: the activator rail sets the rider down, two unpowered rails stop the cart
     c += [
         f.set(5, -1, d, "redstone_block"),
@@ -181,16 +179,12 @@ def bays(f, d, dest):
     bay, clear, pocket = f.box(3, 3, 1, d + 1), f.box(3, 6, 1, d + 1), f.box(3, 4, -1, d + 1)
     seat, under = f.at(3, 1, d + 1), "%d %d %d" % f.at(3, 1, d)
     chain = [
-        "execute unless entity @e[type=minecart,%s] run summon minecart %.1f %d %.1f {Invulnerable:1b}"
-        % (clear, seat[0] + 0.5, seat[1], seat[2] + 0.5),
+        f"execute unless entity @e[type=minecart,{clear}] run summon minecart {kit.centre(*seat)} {{Invulnerable:1b}}",
         f"execute as @e[type=minecart,{bay}] unless data entity @s Passengers run setblock {under} stone_bricks",
         f"execute as @e[type=minecart,{bay}] on passengers run setblock {under} redstone_block",
         f"execute as @e[type=minecart,{pocket}] unless data entity @s Passengers run kill @s",
     ]
-    for i, cmd in enumerate(chain):
-        kind = "repeating_command_block" if i == 0 else "chain_command_block"
-        c.append(f.set(4 - i, 0, d - 1, "%s[facing=%s]{Command:'%s',auto:1b}" % (kind, f.back, cmd)))
-    return c
+    return c + kit.rack(chain, f.at(4, 0, d - 1), f.back, auto=True, inline=True)
 
 
 def profile(first, last, start, steps):
@@ -395,32 +389,7 @@ def commands(only=()):
     return c
 
 
-def main():
-    only = [a for a in sys.argv[1:] if not a.startswith("--")]
-    assert all(a in STATIONS for a in only), "stations are: " + ", ".join(STATIONS)
-    c = commands(only)
-    assert max(map(len, c)) <= 256, "a command is too long for the game"
-    print(f"{len(c)} commands")
-    if "--dry" in sys.argv:
-        return
-    m = MC()
-    loaded = m.call("run_commands", {"commands": ["forceload add " + a for a in chunks(only)], "quiet": True, "stop_on_error": False})
-    assert all(x["success"] or "No chunks were marked" in str(x.get("output")) for x in loaded["results"]), \
-        "could not keep the building site loaded"
-    bad = 0
-    for i in range(0, len(c), 40):
-        r = m.call("run_commands", {"commands": c[i:i + 40], "quiet": True, "stop_on_error": False, "timeout_ms": 700})
-        for x in r["results"]:
-            out = str(x.get("output"))
-            if not x["success"] and not any(ok in out for ok in ("No blocks were filled", "Could not set the block", "No entity was found")):
-                bad += 1
-                print("FAILED", x["command"][:90], out[:120])
-    if "--keep-loaded" not in sys.argv:
-        # The Control Room's racks sit beside Home station and must stay loaded: put them back.
-        m.call("run_commands", {"commands": ["forceload remove " + a for a in chunks(only)] + ["forceload add 588 290 598 297"],
-                                "quiet": True, "stop_on_error": False})
-    print("built" if not bad else f"built, with {bad} failures")
-
-
 if __name__ == "__main__":
-    main()
+    only = kit.chosen(list(STATIONS), "stations")
+    # The Control Room's racks sit beside Home station and must stay loaded: they are loaded again after building.
+    kit.run(commands(only), load=chunks(only), restore=[RACKS])

@@ -1,6 +1,7 @@
 """Build the Control Room behind the house: switches for the world's automatic features.
 
-    make script NAME=control_room     build it, or rebuild it after changing FEATURES
+    make script NAME=control_room            build it, or rebuild it after changing FEATURES
+    make script NAME=control_room ARGS=--dry  count the commands without running them
 
 The north wall of the front room is a console with six switch positions. Each has a
 lever, a lamp that is lit while the feature is on, and a name plate. Behind the glass,
@@ -19,7 +20,7 @@ one switch and leave the rest alone:
 """
 import sys
 
-from mcs import MC
+import kit
 from stadium import SITE as ARENA
 
 X0, X1, Z0, Z1 = 586, 600, 290, 305  # outer walls
@@ -27,6 +28,7 @@ F, TOP = 64, 71  # floor and roof blocks
 WALL = 297  # the console wall; racks are north of it, the front room south
 DOOR = 303  # z of the entrance, in the east wall facing the station
 SLOTS = [588, 590, 592, 594, 596, 598]
+RACKS = f"{SLOTS[0]} {Z0} {SLOTS[-1]} {WALL}"  # the racks' area, kept loaded for good (railway.py loads it again after building)
 RADIUS = 16
 HOSTILE = """
     zombie husk drowned zombie_villager skeleton stray bogged parched creeper spider cave_spider
@@ -154,7 +156,7 @@ def shell():
         f"fill {X1} {F+2} {WALL+2} {X1} {F+3} {DOOR-2} glass",
         f"setblock {X1} {F+1} {DOOR} spruce_door[half=lower,facing=west]",
         f"setblock {X1} {F+2} {DOOR} spruce_door[half=upper,facing=west]",
-        f'setblock {X1+1} {F+3} {DOOR} spruce_wall_sign[facing=east]{{front_text:{{messages:["","Control","Room",""]}}}}',
+        f"setblock {X1+1} {F+3} {DOOR} " + kit.sign("east", "", "Control", "Room", wood="spruce", glow=False),
         f"setblock {X1+1} {F} {DOOR} stone_brick_stairs[facing=west]",
         f"fill {X1+2} {F-1} {DOOR} {X1+8} {F-1} {DOOR} dirt_path replace grass_block",
         # a mast on the roof
@@ -177,17 +179,11 @@ def console(only=None):
         name, on, once, chain = FEATURES.get(slot, (("Spare", ""), False, False, []))
         assert len(chain) <= 36, "a rack holds 36 command blocks"
         c.append(f"fill {x} {F+1} {Z0+1} {x} {TOP-1} {WALL-1} air")
-        for i, command in enumerate(chain):  # the rack: columns of six, snaking north
-            col, up = divmod(i, 6)[0], divmod(i, 6)[0] % 2 == 0
-            y = F + 1 + (i % 6 if up else 5 - i % 6)
-            facing = "north" if i % 6 == 5 else "up" if up else "down"
-            kind = "chain_command_block" if i else "command_block" if once else "repeating_command_block"
-            auto = 0 if i == 0 else 1  # the first block runs only while the lever powers it
-            c.append(f"setblock {x} {y} {WALL-1-col} {kind}[facing={facing}]{{Command:'{command}',auto:{auto}b}}")
-        text = '{front_text:{has_glowing_text:1b,messages:["%d","%s","%s",""]}}' % (slot + 1, *name)
+        # the rack: columns of six, snaking north; the first block runs only while the lever powers it
+        c += kit.rack(chain, (x, F + 1, WALL - 1), "up", "north", 6, first="command_block" if once else "repeating_command_block", inline=True)
         c += [
             f"setblock {x} {F+3} {WALL} polished_deepslate",
-            f"setblock {x} {F+3} {WALL+1} spruce_wall_sign[facing=south]{text}",
+            f"setblock {x} {F+3} {WALL+1} " + kit.sign("south", str(slot + 1), *name, wood="spruce"),
             # A lever placed already on powers nothing until its block changes, so the block is
             # swapped under it once the lever and lamp are in place.
             f"setblock {x} {F+1} {WALL} smooth_stone",
@@ -207,15 +203,14 @@ def furniture():
         f"setblock 593 {F+1} 301 {book}",
         f"setblock 587 {F+1} 299 chest[facing=east]",
         f"setblock 587 {F+1} 300 cartography_table",
-        f'setblock 587 {F+3} 299 spruce_wall_sign[facing=east]{{front_text:{{messages:["","Maps and","navigation",""]}}}}',
+        f"setblock 587 {F+3} 299 " + kit.sign("east", "", "Maps and", "navigation", wood="spruce", glow=False),
     ]
     for x in (591, 595):
         c.append(f"setblock {x} {F+1} 302 spruce_stairs[facing=south]")
     for (label, _, items), (x, y, z) in zip(STOCK, SHELF):
         c += [
             f"setblock {x} {y} {z} barrel[facing=north]",
-            'setblock %d %d %d spruce_wall_sign[facing=north]{front_text:{messages:["Stock for","%s","%s",""]}}'
-            % (x, y + 1, z, *label.rsplit(" ", 1)),
+            f"setblock {x} {y+1} {z} " + kit.sign("north", "Stock for", *label.rsplit(" ", 1), wood="spruce", glow=False),
         ]
         c += [f"item replace block {x} {y} {z} container.{i} with {item} {n}" for i, (item, n) in enumerate(items)]
     for i, (item, n) in enumerate(CHEST):
@@ -223,22 +218,10 @@ def furniture():
     return c
 
 
-slot = next((int(a.split("=")[1]) - 1 for a in sys.argv[1:] if a.startswith("--switch=")), None)
-if slot is None:
-    commands = [f"forceload add {SLOTS[0]} {Z0} {SLOTS[-1]} {WALL}"] + shell() + console() + furniture()
-else:
-    commands = console(slot)
-commands += ["gamerule command_block_output false"]
-assert max(map(len, commands)) <= 256, max(commands, key=len)
-if "--dry" in sys.argv:
-    print(len(commands), "commands")
-    sys.exit()
-m, bad = MC(), 0
-for i in range(0, len(commands), 40):
-    r = m.call("run_commands", {"commands": commands[i:i + 40], "quiet": True, "stop_on_error": False, "timeout_ms": 700})
-    for x in r["results"]:
-        out = str(x.get("output"))
-        if not x["success"] and not any(ok in out for ok in ("No blocks were filled", "Could not set", "already set", "No chunks were")):
-            bad += 1
-            print("FAILED", x["command"][:100], out[:140])
-print("built" if not bad else f"built, with {bad} failures")
+if __name__ == "__main__":
+    slot = next((int(a.split("=")[1]) - 1 for a in sys.argv[1:] if a.startswith("--switch=")), None)
+    if slot is None:
+        commands = [f"forceload add {RACKS}"] + shell() + console() + furniture()
+    else:
+        commands = console(slot)
+    kit.run(commands + ["gamerule command_block_output false"])

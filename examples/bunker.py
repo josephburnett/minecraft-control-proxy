@@ -3,6 +3,7 @@
 
     make script NAME=bunker              build it (again)
     make script NAME=bunker ARGS=--dry   count the commands without running them
+    make script NAME=bunker ARGS=pad     rebuild only that part (parts: bunker, pad, volcano, machine)
 
 The bunker is a pit one block deep that you step down into from the south, with a roofed
 front and a window looking north over the plain, away from the station. On its console is
@@ -17,30 +18,17 @@ The first setup is a rocket on the pad, forty blocks north. It is made of displa
 so it flies smoothly and breaks nothing: a countdown, liftoff, and an explosion high up.
 To add a setup: give it a slot in SETUPS and its commands in machine().
 """
-import sys
+import math
+import random
+
+import kit
 
 X, Z, G = 184, -438, 70  # the middle of the bunker, and the ground block there (you stand on it at G + 1)
 PAD = (184, 72, -482)  # the launch pad's centre block (its top)
 SETUPS = {0: "Rocket", 1: "Volcano"}  # slot (0-4, west to east on the control room's wall) -> name; the number armed is slot + 1
 DARK, FLOOR = "deepslate_tiles", "polished_andesite"
-c = []
-
-
-def fill(x1, y1, z1, x2, y2, z2, block):
-    c.append(f"fill {X+x1} {G+y1} {Z+z1} {X+x2} {G+y2} {Z+z2} {block}")
-
-
-def put(x, y, z, block):
-    c.append(f"setblock {X+x} {G+y} {Z+z} {block}")
-
-
-def pos(x, y, z):
-    return f"{X+x} {G+y} {Z+z}"
-
-
-def sign(x, y, z, facing, *lines):
-    text = ",".join('"%s"' % t for t in (list(lines) + [""] * 4)[:4])
-    put(x, y, z, "oak_wall_sign[facing=%s]{front_text:{has_glowing_text:1b,messages:[%s]}}" % (facing, text))
+site = kit.Site(X, G, Z)  # the bunker and its control room are measured from its middle; the pad and volcano are in world coordinates
+c, fill, put, pos, sign = site.c, site.fill, site.put, site.pos, site.sign
 
 
 FIRE, LIGHT, ARMED = (0, 1, -3), (1, 0, -3), (-1, 0, -2)  # on the bunker's console: the lever, the light, the sign
@@ -146,24 +134,17 @@ def pad():
     for tag, block, (sx, sy, sz), (tx, ty, tz) in parts + chute:
         stage = "stage" if tag == "body" or tag[:3] in ("fin", "eng", "str") else "capsule"  # what falls away, what comes home
         tags = f"rocket_{tag},{stage}" + ("" if (tag, block, (sx, sy, sz), (tx, ty, tz)) in chute else ",rocket")
-        c.append(f"summon block_display {x+0.5} -50 {z+0.5} {{Tags:[{tags}],teleport_duration:2,view_range:6f}}")
+        c.append(f"summon block_display {kit.centre(x, -50, z)} {{Tags:[{tags}],teleport_duration:2,view_range:6f}}")
         c.append("data merge entity @e[tag=rocket_%s,limit=1] {brightness:{sky:15,block:15},block_state:%s,"
-                 "transformation:[%sf,0f,0f,%sf,0f,%sf,0f,%sf,0f,0f,%sf,%sf,0f,0f,0f,1f]}" % (tag, state(block), sx, round(tx, 3), sy, round(ty, 3), sz, round(tz, 3)))
+                 "transformation:[%sf,0f,0f,%sf,0f,%sf,0f,%sf,0f,0f,%sf,%sf,0f,0f,0f,1f]}" % (tag, kit.state(block), sx, round(tx, 3), sy, round(ty, 3), sz, round(tz, 3)))
     c.append("kill @e[tag=rocket_seat]")
     c.append(SEAT_NEW)
-
-
-def state(block):
-    """A block as this version of the game stores it in an entity: door[half=upper] -> {id:"minecraft:door",properties:{half:"upper"}}."""
-    name, _, props = block.rstrip("]").partition("[")
-    props = ",".join('%s:"%s"' % tuple(kv.split("=")) for kv in props.split(",") if kv)
-    return '{id:"minecraft:%s"%s}' % (name, ",properties:{%s}" % props if props else "")
 
 
 CABIN = 21  # the cabin's floor, in blocks above the pad
 SEAT = 0.3  # a rider sits a little below what they ride; this puts their eyes at the windows
 # What the pilot rides. A pilot who leaves the game while riding takes it with them, so arming makes another if it is gone.
-SEAT_NEW = f"summon block_display {PAD[0]+0.5} -50 {PAD[2]+0.5} {{Tags:[rocket,rocket_seat,capsule],teleport_duration:2}}"
+SEAT_NEW = f"summon block_display {kit.centre(PAD[0], -50, PAD[2])} {{Tags:[rocket,rocket_seat,capsule],teleport_duration:2}}"
 RISE = [(62, 0.25), (100, 0.6), (140, 1.4), (220, 2.0)]  # the climb: from this tick of the flight on, this many blocks a tick
 SEP = 340  # the tick at which the lower stage is let go
 CLIMB = sum(v * (b - a) for (a, v), (b, _) in zip(RISE, RISE[1:] + [(SEP, 0)]))  # how far the rocket goes up
@@ -221,7 +202,6 @@ def hut(x0, z0, door):
 
 
 def volcano():
-    import math, random
     rnd = random.Random(7)
     # the village's ground: terraces stepping down to the south, with a sunken road down the middle
     for z in range(VZ + 8, -456):
@@ -276,7 +256,7 @@ def copy(to, back):
 def machine():
     """The command blocks: one chain behind the control room's north wall, running every tick."""
     x, y, z = PAD
-    home, away = f"{x+0.5} {y+1} {z+0.5}", f"{x+0.5} -50 {z+0.5}"
+    home, away = kit.centre(x, y + 1, z), kit.centre(x, -50, z)
     fire, light, armed = pos(*FIRE), pos(*LIGHT), pos(*ARMED)
     s = {slot: pos(*lever(slot)) for slot in range(5)}
     here = f"positioned {X} {G} {Z}"
@@ -286,7 +266,7 @@ def machine():
     set_ = "execute if score #setup range matches "
     idle = "if score #busy range matches 0 "
     off = "lever[face=wall,facing=south]"
-    top = f"{VX+0.5} {VTOP+1} {VZ+0.5}"
+    top = kit.centre(VX, VTOP + 1, VZ)
     hear = f"execute positioned {VX} {VB} {VZ} as @a[distance=..250] at @s run playsound "
     crater = f"{VX-2} {VTOP-3} {VZ-2} {VX+2} {VTOP-1} {VZ+2}"
     rim = f"{VX-5} {VTOP-1} {VZ-5} {VX+5} {VTOP} {VZ+5}"
@@ -300,7 +280,7 @@ def machine():
     for slot in range(5):
         chain.append(f"{set_}1.. unless score #setup range matches {slot + 1} run setblock {s[slot]} {off}")
     # setup 1: the rocket comes back to the pad, with its cabin
-    chain += [f"{set_}1 unless entity @e[tag=rocket_seat] run {SEAT_NEW}", f"{set_}1 run tp @e[tag=rocket] {home}", f"{set_}1 run tp @e[tag=rocket_seat] {x+0.5} {y+1+CABIN+SEAT} {z+0.5}"]
+    chain += [f"{set_}1 unless entity @e[tag=rocket_seat] run {SEAT_NEW}", f"{set_}1 run tp @e[tag=rocket] {home}", f"{set_}1 run tp @e[tag=rocket_seat] {kit.centre(x, y + 1 + CABIN + SEAT, z)}"]
     chain += [f"{set_}1 run {q}" for q in cabin(False, 0) + cabin(True)]  # a landed capsule's walls go first
     # setup 2: the volcano and its village are put back as they were, and the crater fills and glows
     chain += [f"{set_}2 run kill @e[type=item,{BOXSEL}]", f"{set_}2 run kill @e[type=falling_block,{BOXSEL}]"]
@@ -375,15 +355,15 @@ def machine():
         f"{vol}60 run particle explosion_emitter {top} 3 3 3 0 10 force",
         # a vent opens low on the south side, so the village gets its lava sooner
         f"{vol}200 run fill {vent} lava",
-        f"{vol}200 run particle explosion_emitter {VX+0.5} {VB+7} {VZ+11+0.5} 1 1 1 0 4 force",
+        f"{vol}200 run particle explosion_emitter {kit.centre(VX, VB + 7, VZ + 11)} 1 1 1 0 4 force",
         f"{vol}200 run {hear}entity.generic.explode master @s ~ ~ ~ 1 0.7",
         f"{vol}60.. if score #n range matches 0 run {hear}entity.generic.explode master @s ~ ~ ~ 1 0.5",
         f"{vol}60.. if score #n range matches 40 run {hear}entity.lightning_bolt.thunder master @s ~ ~ ~ 0.7 0.5",
-        f"{vol}60.. run particle campfire_signal_smoke {VX+0.5} {VTOP+4} {VZ+0.5} 1.5 2 1.5 0.06 4 force",
-        f"{vol}60.. run particle large_smoke {VX+0.5} {VTOP+2} {VZ+0.5} 2 1 2 0.1 20 force",
-        f"{vol}60.. run particle lava {VX+0.5} {VTOP+2} {VZ+0.5} 2 1 2 0 8 force",
-        f"{vol}60.. run particle flame {VX+0.5} {VTOP+2} {VZ+0.5} 1 1 1 0.3 20 force",
-        f"{vol}60.. run particle white_ash {VX+0.5} {VTOP} {VZ+0.5} 20 10 20 0 30 force",
+        f"{vol}60.. run particle campfire_signal_smoke {kit.centre(VX, VTOP + 4, VZ)} 1.5 2 1.5 0.06 4 force",
+        f"{vol}60.. run particle large_smoke {kit.centre(VX, VTOP + 2, VZ)} 2 1 2 0.1 20 force",
+        f"{vol}60.. run particle lava {kit.centre(VX, VTOP + 2, VZ)} 2 1 2 0 8 force",
+        f"{vol}60.. run particle flame {kit.centre(VX, VTOP + 2, VZ)} 1 1 1 0.3 20 force",
+        f"{vol}60.. run particle white_ash {kit.centre(VX, VTOP, VZ)} 20 10 20 0 30 force",
         f"{vol}80..1900 if score #m range matches 0 run " + bomb % "",
         f"{vol}80..1900 if score #n range matches 30 run " + bomb % ",south",  # one in five is thrown at the village
         throw % (",tag=!south", 0, "-20..60"), throw % (",tag=!south", 2, "-50..60"),
@@ -418,45 +398,11 @@ def machine():
         lx, ly, lz = lever(slot)
         put(lx, ly, lz, "lever[face=wall,facing=south]")
         sign(lx, ly + 1, lz, "south", str(slot + 1), SETUPS.get(slot, "spare"))
-    for i, command in enumerate(chain):
-        row, col = divmod(i, width)
-        assert "'" not in command
-        px = -6 + (col if row % 2 == 0 else width - 1 - col)
-        facing = "north" if col == width - 1 else "east" if row % 2 == 0 else "west"
-        put(px, -7, -11 - row, ("chain_command_block" if i else "repeating_command_block") + f"[facing={facing}]")
-        c.append("data merge block %s {%sCommand:'%s'}" % (pos(px, -7, -11 - row), "auto:1b," if i else "", command))
-    put(-6, -8, -11, "redstone_block")  # power for the first block, put in last so that it notices
+    site.rack(chain, (-6, -7, -11), "east", "north", width, power=True)
     c.append("gamerule command_block_output false")
 
 
 PARTS = [bunker, pad, volcano, machine]
 
-
-def main():
-    from mcs import MC
-    only = [a for a in sys.argv[1:] if not a.startswith("--")]
-    assert all(a in [p.__name__ for p in PARTS] for a in only), "parts are: " + ", ".join(p.__name__ for p in PARTS)
-    for part in PARTS:
-        if not only or part.__name__ in only:
-            part()
-    assert max(map(len, c)) <= 256, "a command is too long for the game: " + max(c, key=len)
-    print(f"{len(c)} commands")
-    if "--dry" in sys.argv:
-        return
-    m = MC()
-    area = f"{X-20} {BOX[2]} {BOX[3]} {Z+12}"  # kept loaded while building, so it works from anywhere
-    m.call("run_commands", {"commands": ["forceload add " + area], "quiet": True, "stop_on_error": False})
-    bad = 0
-    for i in range(0, len(c), 40):
-        r = m.call("run_commands", {"commands": c[i:i + 40], "quiet": True, "stop_on_error": False, "timeout_ms": 1500})
-        for x in r["results"]:
-            out = str(x.get("output"))
-            if not x["success"] and not any(ok in out for ok in ("No blocks were filled", "Could not set the block", "No entity was found", "already")):
-                bad += 1
-                print("FAILED", x["command"][:100], out[:120])
-    m.call("run_commands", {"commands": ["forceload remove " + area], "quiet": True, "stop_on_error": False})
-    print("built" if not bad else f"built, with {bad} failures")
-
-
 if __name__ == "__main__":
-    main()
+    kit.build(PARTS, c, timeout=1500, load=[f"{X-20} {BOX[2]} {BOX[3]} {Z+12}"])  # kept loaded while building, so it works from anywhere

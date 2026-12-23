@@ -55,7 +55,8 @@ involved: `control_room` builds a control room whose levers switch world feature
 `mall` builds a shopping mall around a garden, with a workshop whose stock a lever refills,
 `stadium` builds a battle arena that shuts its gates and summons a wave of mobs at a chosen level,
 `railway` builds an elevated minecart railway whose stations hand out and collect carts by themselves. They call the same
-tools over the proxy's socket (`examples/mcs.py` is the small client), so they are a starting point for your own.
+tools over the proxy's socket (`examples/mcs.py` is the small client) and share `examples/kit.py`, so they are a starting point for your own:
+`examples/README.md` lists what each one owns in the world and how to add one, and `make check-scripts` builds them all offline to check them.
 
 Connect the game: add a server with the listen address. Supported releases are listed in
 `crates/java/data/README.md`. A client newer than all of them can still play through the proxy (it logs in
