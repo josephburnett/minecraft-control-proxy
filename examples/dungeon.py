@@ -333,11 +333,11 @@ def way_in():
 
 
 def path():
-    """The dirt path from the station to the ledge. A block becomes path only if it is the ground's surface, at the
+    """The path of coarse dirt from the station to the ledge. A block becomes path only if it is the ground's surface, at the
     height the search found or one off it, so that ground someone has levelled since is followed and nothing built is touched."""
     for x, y, z in PATH:
         for h in (y - 1, y, y + 1):
-            c.append(f"execute unless block {x} {h} {z} #minecraft:replaceable if block {x} {h + 1} {z} #minecraft:replaceable run setblock {x} {h} {z} dirt_path")
+            c.append(f"execute unless block {x} {h} {z} #minecraft:replaceable if block {x} {h + 1} {z} #minecraft:replaceable run setblock {x} {h} {z} coarse_dirt")  # darker than the dry grass, and one colour all the way
         c.append(f"fill {x} {y} {z} {x} {y + 2} {z} air replace #minecraft:replaceable")
 
 

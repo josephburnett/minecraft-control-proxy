@@ -175,7 +175,7 @@ copy (kept 30 blocks below it) as soon as nobody is in it. Site: `X, Y, Z` = 493
 north-west corner of the first level's floor; the whole reaches from Y + 5 (below the sea bed)
 down to Y - 59.
 
-- The way in (`path`, `way_in`): a one-wide dirt path from the foot of West Shore station's
+- The way in (`path`, `way_in`): a one-wide path of coarse dirt from the foot of West Shore station's
   stairs north up the hill (`PATH`), then a one-wide ledge at y 83 round the hill's north-west
   face (`LEDGE`, the blocks added; between them the way is the cliff's own outcrops) to an iron
   door in the north cliff at 501 84 351, a stone button beside it and another inside overhead.
