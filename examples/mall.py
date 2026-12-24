@@ -670,6 +670,10 @@ def upsizer():
         sign(48, y, 15, "south", "", name, glow=False)
     sign(59, 3, 16, "west", "", "TRANSMOGRIFY", glow=False)
     sign(59, 3, 17, "west", "", "DOOR", glow=False)
+    reset = pos(59, 2, 15)
+    fill(60, 1, 15, 60, 3, 15, "yellow_concrete")
+    put(59, 2, 15, "stone_button[face=wall,facing=west]")
+    sign(59, 3, 15, "west", "", "RESET", glow=False)
     for y in range(1, 7):
         put(49, y, 15, "lever[face=wall,facing=south]")
         for k in range(9):
@@ -718,6 +722,9 @@ def upsizer():
             col = f"{pos(60, 1, v)} {pos(60, 8, v)}"
             chain += [f"execute if score #d morph matches {4 * k + 4}.. run fill {col} air replace iron_block",
                       f"execute if score #d morph matches ..{4 * k + 3} run fill {col} iron_block replace air"]
+    # RESET: every row's lever off, and its choice back to the middle
+    chain.append(f"execute if block {reset} stone_button[powered=true] run fill {pos(49, 1, 15)} {pos(49, 6, 15)} lever[face=wall,facing=south]")
+    chain += [f"execute if block {reset} stone_button[powered=true] run scoreboard players set #s{r} morph 4" for r in range(6)]
     c.append("scoreboard objectives add morph dummy")
     c.extend(f"scoreboard players set #s{r} morph 4" for r in range(6))
     c.extend(f"scoreboard players set #o{r} morph -2" for r in range(6))
