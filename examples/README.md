@@ -78,7 +78,7 @@ the lift (17 blocks) at z 343, the door closer at z 345.
 
 ### East Shore Mall (`mall.py`)
 Outer wall x 794..854, z 281..341, floor y 71, on ground levelled over 784 275 .. 858 345 (kept
-loaded while building). Parts: site, shell, color, garden, workshop, petstore, bouncy, firing_range, upsizer. Tags `workshop`,
+loaded while building). Parts: site, shell, color, garden, workshop, petstore, bouncy, firing_range, upsizer, field. Tags `workshop`,
 `workshop_show` (item frames), `petstore` (animals, fish, the shopkeeper), `petstore_label`.
 Racks, two under the floor at y 69, rows running south from z 284, each command run only while the
 shop's Restock lever is on: the Workshop's from x 797 (20 to a row), the Pet Store's from x 830
@@ -113,6 +113,10 @@ Rack: a wall of command blocks under the button wall from 842 49 295, 12 to a ro
 up, running all the time. Objective `morph` (`#s`, `#v`, `#o`, `#c` and a row number; `#go`,
 `#b`, `#ob`, `#d`, `#pd`). A full rebuild of the mall cuts this roof off too, and puts back the
 banner in front of the hangar door; `upsizer` mends both.
+The field (part `field`, `FIELD`) is the ground behind the hangar door, x 855..900, z 280..307, cut
+into the hill to the mall's level, its cut faces in stone brick: a sprint track, steps and hurdles
+that get taller, platforms with wider and wider gaps, a wall with holes of four sizes, and towers
+5, 10 and 20 high. A fence and gate at z 308 part it from the mall's east entrance.
 
 ### West Shore Arena (`stadium.py`)
 Centre 363 456, walking level y 71, main gate and booth to the east; the iron cage over it has

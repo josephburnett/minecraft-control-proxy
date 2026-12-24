@@ -3,7 +3,7 @@
 
     make script NAME=mall                 build it (again)
     make script NAME=mall ARGS=--dry      count the commands without running them
-    make script NAME=mall ARGS=workshop   rebuild only that part (parts: site, shell, color, garden, workshop, petstore, bouncy, firing_range, upsizer)
+    make script NAME=mall ARGS=workshop   rebuild only that part (parts: site, shell, color, garden, workshop, petstore, bouncy, firing_range, upsizer, field)
 
 The hotel's street turns north around the back of the station, and the mall stands on the
 far side of it, on ground levelled to the street. Inside the outer ring of shops a glass-
@@ -50,6 +50,8 @@ def site():
     c.extend(kit.fills(x1, G + 1, z1, x2, G + 42, z2, "air"))
     c.extend(kit.fills(x1, G - 9, z1, x2, G - 1, z2, "dirt replace #minecraft:replaceable"))
     c.extend(kit.fills(x1, G, z1, x2, G, z2, "grass_block"))
+    for tag in ("#minecraft:leaves", "#minecraft:logs"):  # the tops of trees whose trunks went with the hill
+        c.extend(kit.fills(x1, G + 19, z1, x2, G + 32, z2, f"air replace {tag}"))
     # the street: kerbs of stone brick, a carriageway five wide, a broken white line
     c.append(f"fill {ROAD-3} {G} {z1+2} {ROAD+3} {G} 322 stone_bricks")
     c.append(f"fill {ROAD-2} {G} {z1+3} {ROAD+2} {G} 322 gray_concrete")
@@ -727,7 +729,61 @@ def upsizer():
     c.append("gamerule command_block_output false")
 
 
-PARTS = [site, shell, color, garden, workshop, petstore, bouncy, firing_range, upsizer]
+FIELD = (855, 280, 900, 307)  # the proving ground behind the Upsizer's hangar door, cut into the hill: x1, z1, x2, z2
+
+
+def field():
+    """A level field east of the mall, with wooden things of every size to try a changed mob (or yourself) on."""
+    x1, z1, x2, z2 = FIELD
+    y = G + 1  # the first block over the grass
+    c.extend(kit.fills(x1, y, z1, x2, G + 18, z2, "air"))
+    c.extend(kit.fills(x1, G, z1, x2, G, z2, "grass_block"))
+    for tag in ("#minecraft:leaves", "#minecraft:logs"):  # the tops of trees whose trunks went with the hill
+        c.extend(kit.fills(x1, G + 19, z1, x2, G + 32, z2, f"air replace {tag}"))
+    for tag in ("#minecraft:dirt", "#minecraft:base_stone_overworld"):  # the cut faces of the hill, in stone brick
+        c.extend(kit.fills(x1 + 4, y, z1 - 1, x2 + 1, G + 18, z1 - 1, f"stone_bricks replace {tag}"))
+        c.extend(kit.fills(x1 + 4, y, z2 + 1, x2 + 1, G + 18, z2 + 1, f"stone_bricks replace {tag}"))
+        c.extend(kit.fills(x2 + 1, y, z1, x2 + 1, G + 18, z2, f"stone_bricks replace {tag}"))
+    c.append(f"fill {x1} {y} {z2+1} {x1+3} {y} {z2+1} oak_fence")  # the strip along the mall goes on south to its east entrance
+    c.append(f"setblock {x1+1} {y} {z2+1} oak_fence_gate[facing=south]")
+    for x, z in ((x1 + 6, z1 + 1), (x2 - 1, z1 + 1), (x1 + 6, z2 - 1), (x2 - 1, z2 - 1), ((x1 + x2) // 2, z1 + 1), ((x1 + x2) // 2, z2 - 1)):
+        c.extend([f"fill {x} {y} {z} {x} {y+3} {z} oak_fence", f"setblock {x} {y+4} {z} lantern"])
+    box = lambda a, h, b, a2, h2, b2, block: c.append(f"fill {x1+a} {G+h} {z1+b} {x1+a2} {G+h2} {z1+b2} {block}")
+    # a sprint track along the north side, a post every ten
+    box(6, 0, 2, 44, 0, 3, "white_concrete")
+    for a in range(6, 45, 10):
+        box(a, 0, 2, a, 0, 3, "red_concrete")
+        box(a, 1, 1, a, 2, 1, "oak_log")
+    # steps that get taller: half a block, one, two, three, five, seven, ten
+    box(11, 1, 6, 13, 1, 9, "oak_slab")
+    for k, top in enumerate((1, 2, 3, 5, 7, 10)):
+        box(14 + 3 * k, 1, 6, 16 + 3 * k, top, 9, "oak_planks")
+    # hurdles: walls one, two, three, four and six high
+    for k, top in enumerate((1, 2, 3, 4, 6)):
+        box(11 + 6 * k, 1, 12, 11 + 6 * k, top, 15, "spruce_planks")
+    # platforms two up, the gaps between them one, two, three and four wide
+    a = 11
+    for gap in (1, 2, 3, 4, 0):
+        box(a, 1, 18, a + 1, 2, 19, "dark_oak_planks")
+        a += 2 + gap
+    # a wall with holes one, two, three and five across, to try a size on
+    box(33, 1, 21, 33, 8, 27, "birch_planks")
+    box(33, 1, 16, 33, 8, 20, "birch_planks")
+    for b, w in ((27, 1), (24, 2), (20, 3)):
+        box(33, 1, b - w + 1, 33, w, b, "air")
+    box(33, 1, 11, 33, 8, 15, "birch_planks")
+    box(33, 1, 11, 33, 5, 15, "air")
+    box(33, 6, 11, 33, 8, 15, "birch_planks")
+    # towers to jump from: five, ten and twenty up, a ladder on each
+    for k, top in enumerate((5, 10, 20)):
+        a, b = 39, 24 - 6 * k
+        box(a, 1, b, a + 1, top, b + 1, "stripped_oak_log")
+        box(a - 1, top, b - 1, a + 2, top, b + 2, "oak_planks")
+        box(a - 1, 1, b, a - 1, top - 1, b, "ladder[facing=west]")
+        box(a - 1, top, b, a - 1, top, b, "ladder[facing=west]")
+
+
+PARTS = [site, shell, color, garden, workshop, petstore, bouncy, firing_range, upsizer, field]
 
 if __name__ == "__main__":
-    kit.build(PARTS, c, timeout=1200, load=["%d %d %d %d" % SITE])  # the site is kept loaded while building, so it works from anywhere
+    kit.build(PARTS, c, timeout=1200, load=["%d %d %d %d" % SITE, "%d %d %d %d" % (FIELD[0], FIELD[1] - 1, FIELD[2] + 1, FIELD[3] + 1)])  # the site is kept loaded while building, so it works from anywhere
