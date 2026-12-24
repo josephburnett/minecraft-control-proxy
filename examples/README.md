@@ -186,6 +186,10 @@ down to Y - 59.
 - `PATH` and `LEDGE` came from a search over the terrain, read from the region files of a
   throwaway server made with the world's seed; to move them, do that again.
 
+The Control Room's mob guard is off for anyone inside the case (its box is written out in
+`control_room.py`), and the dungeon's own mobs are tagged `specimen` so that a helmet on the hill
+above does not kill them either.
+
 Parts: `shell`, `levels`, `way_in`, `path`, `way_out`, `machine`. Objective `maze` (`#d0`..`#d4`
 a level in use, the rooms' flags `#a*`, `#t1`, `#t3`, `#l*`); tag `maze_mob` (the ambush). Rack:
 one layer under the copies, Y - 57. Mazes come from `SEEDS`. `PLAYERS` can be pointed at
