@@ -179,7 +179,7 @@ doors_room.ok = lambda rc, oc: rc[1] >= ROOM[0] + 2 and oc[1] >= ROOM[0] + 2  # 
 
 
 def treasure_room(lv, i, rnd, doors, to, name):
-    """A lit chest on a block of gold. Taking the golden apples brings lava from the ceiling and opens the way down."""
+    """A lit chest on a block of gold. Taking the golden apples brings lava from the ceiling, for a while, and opens the way down."""
     lv.put(MID, 1, MID, "gold_block")
     lv.put(MID, 2, MID, "chest[facing=south]")
     lv.put(MID, 3, MID, "lantern[hanging=true]")
@@ -191,7 +191,10 @@ def treasure_room(lv, i, rnd, doors, to, name):
     chain += once("t1", f"unless data block {chest} Items[{{Slot:13b}}]",
                   lava + [f"fill {lv.pos(R1 - 1, 0, R1 - 1)} {lv.pos(R1, 0, R1)} air", f'title {room} title {{text:"Run!",color:"red"}}',
                           f"execute as {room} at @s run playsound entity.blaze.shoot master @s ~ ~ ~ 1 0.5"])
-    return chain, ["t1"]
+    # the lava runs for ten seconds and is then gone, so that the way down in the corner can be reached
+    chain += ["execute if score #t1 maze matches 1 run scoreboard players add #lava maze 1",
+              f"execute if score #lava maze matches 200.. run fill {lv.pos(R0, 1, R0)} {lv.pos(R1, 3, R1)} air replace lava"]
+    return chain, ["t1", "lava"]
 
 
 treasure_room.lit = True  # its lantern keeps mobs from spawning, and lava cannot flow where the dim light is
