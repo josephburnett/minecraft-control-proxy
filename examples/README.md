@@ -101,14 +101,18 @@ back. Rack from 830 69 331, 12 to a row, running all the time: the lever's keepe
 Objective `range` (`#fired`); tag `range` (frames, dummies). Stock is `ARMS`.
 The Upsizer is the east side's north shop (room x 842..853, z 295..307), its roof raised to y 84.
 The north half has a wall of buttons at z 295: six rows (`MORPH`, top row first: size, speed,
-jump, step, gravity, safe fall), each a lever and nine buttons from smallest to biggest. A row
-whose lever is on lights its chosen button. The Transmogrify lever (853 73 296) gives everything
-in the pen, players too (x 842..853, z 301..307), an attribute modifier `m:<row>` for each row
-that is on; the middle button takes it away. The Barn door lever opens the back wall (854,
-z 301..307, y 72..79). Rack: a wall of command blocks under the button wall from 842 49 295, 12
-to a row, rows going up, running all the time. Objective `morph` (`#s`, `#v`, `#o`, `#c` and a
-row number; `#go`, `#b`, `#ob`). A full rebuild of the mall cuts this roof off too, and puts
-back the banner in front of the barn door; `upsizer` mends both.
+jump, step, gravity, safe fall), each a sign, a lever and nine buttons from smallest to biggest,
+and a catwalk of grating at y 75 along the glass. A row whose lever is on lights its chosen
+button. On the east wall, the TRANSMOGRIFY lever (853 73 297, on red) gives everything in the pen,
+players too (x 842..853, z 301..307), an attribute modifier `m:<row>` for each row that is on;
+the middle button takes it away. The DOOR lever (853 73 298, on green) slides the hangar door in
+the back wall open from the middle (854, z 301..307, y 72..79; `#d` counts 0..16). The pen is
+iron with yellow and black stripes on its frame; its pair of iron doors opens for three seconds
+at a button on either side (`#pd`), set `strict`, since a door half set alone copies the other.
+Rack: a wall of command blocks under the button wall from 842 49 295, 12 to a row, rows going
+up, running all the time. Objective `morph` (`#s`, `#v`, `#o`, `#c` and a row number; `#go`,
+`#b`, `#ob`, `#d`, `#pd`). A full rebuild of the mall cuts this roof off too, and puts back the
+banner in front of the hangar door; `upsizer` mends both.
 
 ### West Shore Arena (`stadium.py`)
 Centre 363 456, walking level y 71, main gate and booth to the east; the iron cage over it has

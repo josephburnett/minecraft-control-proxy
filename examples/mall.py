@@ -600,7 +600,8 @@ def upsizer():
     fill(60, 6, 13, 60, 6, 27, "light_blue_concrete")
     fill(48, 1, 14, 59, MTOP - 1, 26, "air")
     fill(48, 0, 14, 59, 0, 19, "smooth_stone")
-    fill(48, 0, 20, 59, 0, 26, "coarse_dirt")
+    fill(48, 0, 20, 59, 0, 26, "polished_deepslate")
+    fill(51, 0, 22, 56, 0, 24, "iron_block")
     fill(47, 1, 14, 47, 4, 26, GLASS)  # the front: the doorway moves north, to the half with the controls
     fill(47, 1, 16, 47, 3, 18, "air")
     fill(47, 7, 15, 47, MTOP - 2, 25, GLASS)
@@ -612,39 +613,81 @@ def upsizer():
             put(u, 5, v, "light[level=15]")
     # the pen: glass across the room, a double door in it, and the barn door in the back wall
     fill(48, 1, 19, 59, MTOP - 1, 19, GLASS)
-    fill(48, 1, 19, 59, 1, 19, "spruce_planks")
-    for u, hinge in ((53, "left"), (54, "right")):
-        for y, half in ((1, "lower"), (2, "upper")):
-            put(u, y, 19, f"spruce_door[half={half},facing=south,hinge={hinge}]")
+    # the pen is metal: iron for its three walls and roof (the mall side has no glass), a striped foot, rods overhead
+    fill(47, 1, 19, 47, MTOP - 1, 27, "iron_block")
+    fill(48, 1, 27, 60, MTOP - 1, 27, "iron_block")
+    fill(60, 1, 19, 60, MTOP - 1, 26, "iron_block")
+    fill(48, MTOP, 20, 59, MTOP, 26, "iron_block")
+    for u in range(48, 60):
+        stripe = ("yellow" if u % 2 else "black") + "_concrete"
+        put(u, 1, 19, stripe)
+        put(u, 1, 27, stripe)
+    for v in range(20, 27):
+        put(47, 1, v, ("yellow" if v % 2 else "black") + "_concrete")
+    for u, v in ((50, 21), (57, 21), (50, 25), (57, 25), (53, 23)):
+        put(u, MTOP, v, "sea_lantern")
+    for u in (51, 56):
+        for v in (21, 25):
+            put(u, MTOP - 1, v, "end_rod[facing=down]")
+    fill(51, 1, 19, 56, 3, 19, "iron_block")  # a pair of iron doors in an iron frame, a button on each side
+    doors = [(u, y, f"iron_door[half={half},facing=south,hinge={hinge}") for u, hinge in ((53, "left"), (54, "right")) for y, half in ((1, "lower"), (2, "upper"))]
+    for u, y, door in doors:
+        put(u, y, 19, door + "]")
+    put(51, 2, 18, "stone_button[face=wall,facing=north]")
+    put(51, 2, 20, "stone_button[face=wall,facing=south]")
     put(61, 3, 24, "air")  # the banner that hung where the barn door is
     barn = f"{pos(60, 1, 20)} {pos(60, 8, 26)}"
-    c.append(f"fill {barn} spruce_planks")
+    c.append(f"fill {barn} iron_block")
+    for y in range(1, 10):  # a striped frame round the hangar door
+        stripe = ("yellow" if y % 2 else "black") + "_concrete"
+        put(60, y, 19, stripe)
+        put(60, y, 27, stripe)
+    for v in range(20, 27):
+        put(60, 9, v, ("yellow" if v % 2 else "black") + "_concrete")
+    hazard = lambda k: ("yellow" if k % 2 else "black") + "_concrete"
+    for y in range(1, MTOP + 1):  # and the same stripes up every corner of the pen and round its top, which shows over the mall's roof
+        for u, v in ((47, 19), (47, 27), (60, 19), (60, 27)):
+            put(u, y, v, hazard(y))
+    for u in range(48, 60):
+        put(u, MTOP, 19, hazard(u))
+        put(u, MTOP, 27, hazard(u))
+    for v in range(20, 27):
+        put(47, MTOP, v, hazard(v))
+        put(60, MTOP, v, hazard(v))
+    # a catwalk of grating along the glass, up a ladder at the back: the top buttons in reach, the pen below
+    fill(48, 4, 17, 58, 4, 18, "waxed_copper_grate")
+    put(59, 4, 17, "waxed_copper_grate")
+    fill(59, 1, 18, 59, 4, 18, "ladder[facing=west]")
     blever = pos(59, 2, 17)
     put(59, 2, 17, "lever[face=wall,facing=west]")
-    sign(59, 3, 17, "west", "", "Barn door")
+    fill(60, 1, 17, 60, 3, 17, "lime_concrete")  # the two levers that matter, side by side, on colour: green the door, red the change
+    fill(60, 1, 16, 60, 3, 16, "red_concrete")
     # the wall: a lever and nine buttons to a row, and the one lever that does it
     fill(48, 1, 14, 59, MTOP - 1, 14, "gray_concrete")
+    for y, name in zip(range(6, 0, -1), ("Size", "Speed", "Jump", "Step", "Gravity", "Fall")):  # MORPH's rows, in plain black
+        sign(48, y, 15, "south", "", name, glow=False)
+    sign(59, 3, 16, "west", "", "TRANSMOGRIFY", glow=False)
+    sign(59, 3, 17, "west", "", "DOOR", glow=False)
     for y in range(1, 7):
-        put(48, y, 15, "lever[face=wall,facing=south]")
+        put(49, y, 15, "lever[face=wall,facing=south]")
         for k in range(9):
-            put(49 + k, y, 15, "stone_button[face=wall,facing=south]")
-    go = pos(59, 2, 15)
-    put(59, 2, 15, "lever[face=wall,facing=south]")
-    sign(59, 3, 15, "south", "", "Transmogrify")
+            put(50 + k, y, 15, "stone_button[face=wall,facing=south]")
+    go = pos(59, 2, 16)
+    put(59, 2, 16, "lever[face=wall,facing=west]")
     pen = f"x={X0+48},y={G+1},z={Z0+20},dx=11,dy={MTOP-2},dz=6"
     has = "execute if score %s morph matches %s "
     chain = []
     for r, (attr, by) in enumerate(MORPH):
         y = 6 - r
-        chain += [f"execute if block {pos(49 + k, y, 15)} stone_button[powered=true] run scoreboard players set #s{r} morph {k}" for k in range(9)]
+        chain += [f"execute if block {pos(50 + k, y, 15)} stone_button[powered=true] run scoreboard players set #s{r} morph {k}" for k in range(9)]
         # what the row shows: its choice while its lever is on, nothing while off; drawn again when that changes
         chain += [f"scoreboard players set #v{r} morph -1",
-                  f"execute if block {pos(48, y, 15)} lever[powered=true] run scoreboard players operation #v{r} morph = #s{r} morph",
+                  f"execute if block {pos(49, y, 15)} lever[powered=true] run scoreboard players operation #v{r} morph = #s{r} morph",
                   f"execute store success score #c{r} morph unless score #v{r} morph = #o{r} morph",
-                  has % (f"#c{r}", 1) + f"run fill {pos(49, y, 14)} {pos(52, y, 14)} purple_concrete",
-                  has % (f"#c{r}", 1) + f"run setblock {pos(53, y, 14)} yellow_concrete",
-                  has % (f"#c{r}", 1) + f"run fill {pos(54, y, 14)} {pos(57, y, 14)} green_concrete"]
-        chain += [has % (f"#c{r}", 1) + f"if score #v{r} morph matches {k} run setblock {pos(49 + k, y, 14)} " +
+                  has % (f"#c{r}", 1) + f"run fill {pos(50, y, 14)} {pos(53, y, 14)} purple_concrete",
+                  has % (f"#c{r}", 1) + f"run setblock {pos(54, y, 14)} yellow_concrete",
+                  has % (f"#c{r}", 1) + f"run fill {pos(55, y, 14)} {pos(58, y, 14)} green_concrete"]
+        chain += [has % (f"#c{r}", 1) + f"if score #v{r} morph matches {k} run setblock {pos(50 + k, y, 14)} " +
                   ("pearlescent_froglight" if k < 4 else "verdant_froglight" if k > 4 else "ochre_froglight") for k in range(9)]
         chain.append(f"scoreboard players operation #o{r} morph = #v{r} morph")
     # Transmogrify: each row that is on changes everything in the pen, as a modifier, so that the middle is each mob's own
@@ -655,16 +698,28 @@ def upsizer():
         chain += [act % k + f"add m:{r} {f - 1:g} add_multiplied_total" for k, f in enumerate(by) if f != 1]
     chain += [has % ("#go", 1) + f"at @e[type=!item,{pen}] run particle poof ~ ~1 ~ 0.6 1 0.6 0.05 40",
               has % ("#go", 1) + f"run playsound block.beacon.power_select block @a {go} 1 1.3",
-              has % ("#go", 1) + f"run setblock {go} lever[face=wall,facing=south]",
+              has % ("#go", 1) + f"run setblock {go} lever[face=wall,facing=west]",
               f"execute store success score #b morph if block {blever} lever[powered=true]",
-              f"execute unless score #b morph = #ob morph run playsound block.wooden_door.open block @a {pos(59, 3, 23)} 2 0.5",
-              f"execute unless score #b morph = #ob morph if score #b morph matches 1 run fill {barn} air",
-              f"execute unless score #b morph = #ob morph if score #b morph matches 0 run fill {barn} spruce_planks",
-              "scoreboard players operation #ob morph = #b morph"]
+              f"execute unless score #b morph = #ob morph run playsound block.iron_door.open block @a {pos(59, 3, 23)} 2 0.5",
+              "scoreboard players operation #ob morph = #b morph",
+              # the pen's doors: either button opens both for three seconds (strict, or each half would copy the other and stay as it was)
+              f"execute if block {pos(51, 2, 18)} stone_button[powered=true] run scoreboard players set #pd morph 61",
+              f"execute if block {pos(51, 2, 20)} stone_button[powered=true] run scoreboard players set #pd morph 61",
+              "execute if score #pd morph matches 1.. run scoreboard players remove #pd morph 1"] + \
+             [f"execute if score #pd morph matches 60 run setblock {pos(u, y, 19)} {door},open=true] strict" for u, y, door in doors] + \
+             [f"execute if score #pd morph matches 1 run setblock {pos(u, y, 19)} {door}] strict" for u, y, door in doors] + [
+              # the door slides: #d runs up to 16 while the lever is on and back down while off, and the leaves part from the middle
+              "execute if score #b morph matches 1 if score #d morph matches ..15 run scoreboard players add #d morph 1",
+              "execute if score #b morph matches 0 if score #d morph matches 1.. run scoreboard players remove #d morph 1"]
+    for k in range(4):
+        for v in {23 - k, 23 + k}:
+            col = f"{pos(60, 1, v)} {pos(60, 8, v)}"
+            chain += [f"execute if score #d morph matches {4 * k + 4}.. run fill {col} air replace iron_block",
+                      f"execute if score #d morph matches ..{4 * k + 3} run fill {col} iron_block replace air"]
     c.append("scoreboard objectives add morph dummy")
     c.extend(f"scoreboard players set #s{r} morph 4" for r in range(6))
     c.extend(f"scoreboard players set #o{r} morph -2" for r in range(6))
-    c.append("scoreboard players set #ob morph 0")
+    c.extend(["scoreboard players set #ob morph 0", "scoreboard players set #d morph 0", "scoreboard players set #pd morph 0"])
     rows = -(-len(chain) // 12)
     assert rows <= 21, "the Upsizer's command blocks would come up through the floor"
     fill(47, -24, 13, 60, -1, 15, "stone")
