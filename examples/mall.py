@@ -483,16 +483,18 @@ def tipped(name, effect=None, color=0, more=""):
     return f'tipped_arrow[potion_contents={{custom_color:{color},custom_effects:[{effect}]}},item_name="{name}"{more}]'
 
 
+BOOM = tipped("Boom arrow", '{id:"minecraft:glowing",duration:20}', 16724016, ",custom_data={boom:1b}")  # the range's machine makes it explode
 ROCKET = 'firework_rocket[fireworks={flight_duration:1,explosions:[{shape:"large_ball",colors:[I;16724016,16766720]}]}]'
-# The firing range's three chests: (the sample framed above it, its stock as (item, count, stacks)). Nothing that breaks blocks.
+# The firing range's three chests: (the sample framed above it, its stock as (item, count, stacks)).
 ARMS = [
-    ("bow", [("bow", 1, 3), ("bow" + ench(power=5), 1, 1), ("bow" + ench(punch=2), 1, 1), ("bow" + ench(infinity=1), 1, 1), ("crossbow", 1, 3),
+    ("bow", [("bow", 1, 3), ("bow" + ench(power=5), 1, 1), ("bow" + ench(flame=1, punch=2), 1, 1), ("bow" + ench(infinity=1), 1, 1), ("crossbow", 1, 3),
              ("crossbow" + ench(multishot=1), 1, 1), ("crossbow" + ench(piercing=4), 1, 1), ("crossbow" + ench(quick_charge=3), 1, 2),
              ("trident" + ench(loyalty=3), 1, 2), ("shield", 1, 2)]),
-    ("spectral_arrow", [("arrow", 64, 12), ("spectral_arrow", 64, 3), (tipped("poison"), 64, 1), (tipped("slowness"), 64, 1), (tipped("harming"), 64, 1),
+    ("spectral_arrow", [("arrow", 64, 8), ("spectral_arrow", 64, 2), (tipped("poison"), 64, 1), (tipped("slowness"), 64, 1), (tipped("harming"), 64, 1),
                         (tipped("Floaty arrow", '{id:"minecraft:levitation",duration:100,amplifier:2}', 13434879), 64, 1),
-                        (tipped("Wither arrow", '{id:"minecraft:wither",duration:200,amplifier:1}', 3355443), 64, 1)]),
-    ("snowball", [(ROCKET, 64, 4), ("wind_charge", 64, 2), ("snowball", 16, 4), ("egg", 16, 3), ('splash_potion[potion_contents={potion:"minecraft:harming"}]', 1, 4)]),
+                        (tipped("Wither arrow", '{id:"minecraft:wither",duration:200,amplifier:1}', 3355443), 64, 1), (BOOM, 64, 3)]),
+    ("tnt", [(ROCKET, 64, 4), ("wind_charge", 64, 2), ("tnt", 64, 2), ("flint_and_steel", 1, 2), ("fire_charge", 64, 1), ("snowball", 16, 3), ("egg", 16, 2),
+             ('splash_potion[potion_contents={potion:"minecraft:harming"}]', 1, 4)]),
 ]
 RANGE = 84  # the firing range's far end, as u: the room runs out of the mall's east wall (u 60) to here
 # Its targets, as (u, v): each on a post, a lamp over it that lights when it is hit. Three more are in the backstop and one hangs.
@@ -501,7 +503,9 @@ TARGETS = [(50, 49), (54, 54), (58, 58), (62, 51), (66, 56), (70, 49), (75, 53),
 
 def firing_range():
     """The south-east shop, u 34..59 and v 48..59, and on out of the mall to u RANGE. A lobby at the mall's floor, with the
-    chests and the firing line; beyond the line the floor is one lower, with targets to the far wall. A bullseye is counted."""
+    chests and the firing line; beyond the line the floor is one lower, with targets to the far wall. A bullseye is counted.
+    Downrange is lined with barrier (walls, ceiling, far end, and the floor you stand on, over the one you see), so only
+    what stands in it can be destroyed; Reset puts back a copy of the whole room, kept under it, chests full."""
     v1, v2 = 48, 59
     room = f"x={X0+34},y={G},z={Z0+v1},dx={RANGE-34},dy=5,dz={v2-v1}"
     c.append(f"kill @e[tag=range,x={X0+33},y={G-9},z={Z0+47},dx={RANGE-32},dy=16,dz=13]")
@@ -530,20 +534,21 @@ def firing_range():
     fill(34, -1, v1, 45, 0, v2, "gray_concrete")  # the lobby's floor, at the mall's level
     fill(45, 0, v1, 45, 0, v2, "yellow_concrete")  # the firing line: its edge
     fill(46, 0, v1, RANGE, 0, v2, "air")  # beyond it the floor is one lower
-    fill(46, -2, v1, RANGE, -1, v2, "gray_concrete")
+    fill(46, -2, v1, RANGE, -2, v2, "gray_concrete")
     for u in range(50, RANGE, 5):
-        fill(u, -1, v1, u, -1, v2, "white_concrete")
+        fill(u, -2, v1, u, -2, v2, "white_concrete")
+    fill(46, -1, v1, RANGE, 5, v2, "barrier")  # the lining: only downrange
+    fill(46, 0, v1 + 1, RANGE - 1, 4, v2 - 1, "air")
     for u in range(36, RANGE, 4):
         for v in (50, 54, 57):
-            put(u, 5, v, "light[level=15]")
-    # the weapons wall, on the right as you come in: three chests, filled from three kept under the floor, with frames over them
+            put(u, 4, v, "light[level=15]")
+    # the weapons wall, on the right as you come in: three chests, with frames over them
+    put(34, -6, 51, "oak_sign")  # the score is written here, which turns it into text, and copied to the display
     for k, (sample, items) in enumerate(ARMS):
-        put(34, -6, 53 + k, "chest[facing=east,type=single]")
+        put(34, 1, 53 + k, "chest[facing=east,type=single]")
         slots = [(item, count) for item, count, stacks in items for _ in range(stacks)]
-        c.extend(f"item replace block {pos(34, -6, 53 + k)} container.{n} with {item} {count}" for n, (item, count) in enumerate(slots))
-    restock = f"clone {pos(34, -6, 53)} {pos(34, -6, 55)} {pos(34, 1, 53)}"
-    c.append(restock)
-    shown = {49: "crossbow", 50: "trident", 51: "shield", 53: "bow", 54: "spectral_arrow", 55: "snowball", 56: "firework_rocket", 57: "wind_charge", 58: "target"}
+        c.extend(f"item replace block {pos(34, 1, 53 + k)} container.{n} with {item} {count}" for n, (item, count) in enumerate(slots))
+    shown = {49: "crossbow", 50: "trident", 51: "shield", 53: "bow", 54: "spectral_arrow", 55: "tnt", 56: "firework_rocket", 57: "wind_charge", 58: "target"}
     for v, item in shown.items():
         c.append("summon item_frame %s {Facing:5b,Fixed:1b,Invulnerable:1b,Tags:[range],Item:{id:%s}}" % (pos(34, 3, v), item))
     # the firing line: a bench along the edge, in three lanes
@@ -551,26 +556,33 @@ def firing_range():
     for v in (52, 55):
         fill(43, 1, v, 45, 3, v, "gray_concrete")
     # downrange: a backstop of hay, and the targets
-    fill(RANGE, 0, v1, RANGE, 5, v2, "hay_block")
-    spots = [(RANGE, 2, v) for v in (50, 53, 57)] + [(u, 2, v) for u, v in TARGETS] + [(60, 4, 53)]
+    fill(RANGE - 1, 0, v1 + 1, RANGE - 1, 4, v2 - 1, "hay_block")
+    fill(77, 0, 49, 80, 1, 50, "oak_planks")  # a hut to blow up
+    fill(78, 0, 49, 79, 0, 50, "tnt")
+    fill(77, 2, 49, 80, 2, 50, "oak_slab")
+    spots = [(RANGE - 1, 2, v) for v in (50, 53, 57)] + [(u, 2, v) for u, v in TARGETS] + [(60, 3, 53)]
     for u, v in TARGETS:
         fill(u, 0, v, u, 1, v, "spruce_fence")
         put(u, 3, v, "redstone_lamp")
-    put(60, 5, 53, "iron_chain")
+    put(60, 4, 53, "iron_chain")
     for spot in spots:
         put(*spot, "target")
     dummies = ["summon armor_stand %s {Tags:[range,dummy],Rotation:[90f,0f],equipment:{head:{id:carved_pumpkin},chest:{id:leather_chestplate}}}"
                % mall.centre(u, 0, v) for u, v in ((52, 52), (64, 54), (73, 50))]
-    c.extend(dummies)
     # the score, hung over the firing line, and the Reset button, straight across from the door
     c.append("summon text_display %s {Tags:[range,range_score],Rotation:[90f,0f],transformation:{translation:[0f,0f,0f],scale:[4f,4f,4f],"
              "left_rotation:[0f,0f,0f,1f],right_rotation:[0f,0f,0f,1f]},text:\"0\",background:0}" % mall.centre(50, 3, 53))
-    c.append("summon text_display %s {Tags:[range],Rotation:[90f,0f],text:\"BULLSEYES\",background:0}" % ("%s %s %s" % (X0 + 50.5, G + 4.4, Z0 + 53.5)))
     button, note = pos(40, 2, 59), pos(34, -6, 51)
     put(40, 2, 59, "stone_button[face=wall,facing=north]")
     sign(40, 3, 59, "north", "", "Reset")
-    put(34, -6, 51, "oak_sign")  # the score is written here, which turns it into text, and copied to the display
-    chain = []
+    # the copy that Reset puts back: the room and its walls, taken now, before anything is in it but blocks
+    box, low = (33, -2, 47, RANGE + 1, 6, 60), -20
+    c.append(f"clone {pos(*box[:3])} {pos(*box[3:])} {pos(box[0], box[1] + low, box[2])}")
+    restock = f"clone {pos(box[0], box[1] + low, box[2])} {pos(box[3], box[4] + low, box[5])} {pos(*box[:3])}"
+    c.extend(dummies)
+    down = f"x={X0+46},y={G},z={Z0+v1},dx={RANGE-46},dy=5,dz={v2-v1}"
+    boom = f"@e[type=arrow,{down},nbt={{inGround:1b,item:{{components:{{\"minecraft:custom_data\":{{boom:1b}}}}}}}}]"
+    chain = [f"execute at {boom} run summon tnt ~ ~ ~", f"kill {boom}"]  # a Boom arrow that has landed downrange explodes
     for n, spot in enumerate(spots):  # a target at full power has been hit dead centre
         chain += [f"execute store success score #t{n} range if block {pos(*spot)} target[power=15]",
                   f"execute if score #t{n} range matches 1 if score #o{n} range matches 0 run scoreboard players add #hits range 1",
@@ -579,8 +591,8 @@ def firing_range():
     chain += [f"execute store success score #press range if block {button} stone_button[powered=true]",
               "execute store success score #rs range if score #press range matches 1 if score #pressed range matches 0",
               was + "scoreboard players set #hits range 0", was + restock,
-              was + f"kill @e[type=#minecraft:arrows,{room}]", was + f"kill @e[type=trident,{room}]", was + f"kill @e[type=item,{room}]",
-              was + "kill @e[tag=dummy,tag=range]"] + [was + q for q in dummies] + \
+              was + f"execute as @e[type=!player,type=!item_frame,type=!text_display,{room}] at @s run tp @s ~ -300 ~",
+              was + "kill @e[type=!player,y=-400,dy=150]"] + [was + q for q in dummies] + \
              [was + f"playsound block.anvil.use block @a {button} 1 1.4",
               "scoreboard players operation #pressed range = #press range",
               f"execute unless score #hits range = #seen range if score #hits range matches 1.. run playsound block.bell.use block @a {mall.centre(45, 2, 53)} 1 1.6",
