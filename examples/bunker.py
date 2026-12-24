@@ -3,7 +3,7 @@
 
     make script NAME=bunker              build it (again)
     make script NAME=bunker ARGS=--dry   count the commands without running them
-    make script NAME=bunker ARGS=pad     rebuild only that part (parts: bunker, pad, volcano, machine)
+    make script NAME=bunker ARGS=pad     rebuild only that part (parts: bunker, pad, volcano, floor, machine)
 
 The bunker is a pit one block deep that you step down into from the south, with a roofed
 front and a window looking north over the plain, away from the station. On its console is
@@ -16,6 +16,9 @@ levers switch themselves back off when it is over.
 
 The first setup is a rocket on the pad, forty blocks north. It is made of display entities,
 so it flies smoothly and breaks nothing: a countdown, liftoff, and an explosion high up.
+The second is the volcano, east of the pad. The third is the orbital cannon: every pull of FIRE
+rains TNT on all the ground beyond the bunker, as often as you like. The ground is copied when
+the cannon is armed and put back when its lever is switched off.
 To add a setup: give it a slot in SETUPS and its commands in machine().
 """
 import math
@@ -25,7 +28,7 @@ import kit
 
 X, Z, G = 184, -438, 70  # the middle of the bunker, and the ground block there (you stand on it at G + 1)
 PAD = (184, 72, -482)  # the launch pad's centre block (its top)
-SETUPS = {0: "Rocket", 1: "Volcano"}  # slot (0-4, west to east on the control room's wall) -> name; the number armed is slot + 1
+SETUPS = {0: "Rocket", 1: "Volcano", 2: "Orbital cannon"}  # slot (0-4, west to east on the control room's wall) -> name; the number armed is slot + 1
 DARK, FLOOR = "deepslate_tiles", "polished_andesite"
 site = kit.Site(X, G, Z)  # the bunker and its control room are measured from its middle; the pad and volcano are in world coordinates
 c, fill, put, pos, sign = site.c, site.fill, site.put, site.pos, site.sign
@@ -253,8 +256,34 @@ def copy(to, back):
     return [f"clone {x1} {y+back} {z1} {x2} {min(y+7, y2)+back} {z2} {x1} {y+to} {z1}" for y in range(y1, y2 + 1, 8)]
 
 
+# The orbital cannon's ground: everything beyond the bunker, the pad and the volcano included. While the cannon is armed
+# a copy of it is kept LOW blocks down; disarming puts the copy back. Barrier under it (the part `floor`) is as deep
+# as bombing can dig, so the copy holds all that can be lost.
+ZONE = (124, 51, -576, 246, 110, -456)
+LOW = -78
+ZSEL = f"x={ZONE[0]},y={ZONE[1]},z={ZONE[2]},dx={ZONE[3]-ZONE[0]},dy=160,dz={ZONE[5]-ZONE[2]}"
+
+
+def floor():
+    """The barrier under the zone, and a case of it round the place the copy is kept: much of the copy is air, and
+    without the case water, lava and gravel come into it from the rock around and are then put back into the sky."""
+    x1, y1, z1, x2, y2, z2 = ZONE
+    c.append(f"fill {x1} {y1-1} {z1} {x2} {y1-1} {z2} barrier")
+    lo, hi = y1 + LOW - 1, y2 + LOW + 1
+    for box in ((x1 - 1, lo, z1 - 1, x1 - 1, hi, z2 + 1), (x2 + 1, lo, z1 - 1, x2 + 1, hi, z2 + 1), (x1, lo, z1 - 1, x2, hi, z1 - 1), (x1, lo, z2 + 1, x2, hi, z2 + 1),
+                (x1, lo, z1, x2, lo, z2), (x1, hi, z1, x2, hi, z2)):
+        c.append("fill %d %d %d %d %d %d barrier" % box)
+
+
+def slabs(to):
+    """The zone two layers at a time, bottom first, as clone commands: into the copy (to=LOW) or back out of it (to=-LOW)."""
+    x1, y1, z1, x2, y2, z2 = ZONE
+    src = 0 if to == LOW else LOW
+    return [f"clone {x1} {y+src} {z1} {x2} {y+src+1} {z2} {x1} {y+src+to} {z1}" for y in range(y1, y2, 2)]
+
+
 def machine():
-    """The command blocks: one chain behind the control room's north wall, running every tick."""
+    """The command blocks: one chain in a wall behind the control room's north wall, running every tick."""
     x, y, z = PAD
     home, away = kit.centre(x, y + 1, z), kit.centre(x, -50, z)
     fire, light, armed = pos(*FIRE), pos(*LIGHT), pos(*ARMED)
@@ -274,7 +303,11 @@ def machine():
     vent = f"{VX-1} {VB+6} {VZ+10} {VX+1} {VB+6} {VZ+10}"
     bomb = f'summon falling_block {top} {{BlockState:{{id:"minecraft:magma_block"}},Time:1,DropItem:0b,Tags:[bomb,new%s]}}'
     throw = "execute as @e[tag=new%s] store result entity @s Motion[%d] double 0.01 run random value %s"
-    chain = ["scoreboard players operation #busy range = #fly range", "scoreboard players operation #busy range += #vol range"]
+    chain = ["scoreboard players operation #busy range = #fly range", "scoreboard players operation #busy range += #vol range",
+             "scoreboard players operation #busy range += #snap range", "scoreboard players operation #busy range += #rest range",
+             # bombs waiting or falling keep it busy too
+             "execute store success score #tnt range if entity @e[type=tnt,distance=..250]",
+             "scoreboard players operation #busy range += #orb range", "scoreboard players operation #busy range += #tnt range"]
     for slot in SETUPS:  # a setup lever on, with nothing armed and nothing going on: set it up; any other lever goes off
         chain.append(f"execute if block {s[slot]} lever[powered=true] if score #armed range matches 0 {idle}run scoreboard players set #setup range {slot + 1}")
     for slot in range(5):
@@ -286,12 +319,15 @@ def machine():
     chain += [f"{set_}2 run kill @e[type=item,{BOXSEL}]", f"{set_}2 run kill @e[type=falling_block,{BOXSEL}]"]
     chain += [f"{set_}2 run {q}" for q in copy(0, DEEP)]
     chain += [f"{set_}2 run fill {crater} lava replace air", f"{set_}2 run fill {rim} magma_block replace smooth_basalt"]
+    chain.append(f"{set_}3 run scoreboard players set #snap range 1")  # setup 3: the ground is copied, over the next ticks
     chain += [f"{set_}1.. run scoreboard players operation #armed range = #setup range", "scoreboard players set #setup range 0"]
     # a setup's lever turned off again before firing: take it away
     gone = f"{is_}%d {idle}unless block %s lever[powered=true] run "
     chain += [gone % (1, s[0]) + f"tp @e[tag=rocket] {away}", gone % (1, s[0]) + f"tp @e[tag=capsule] {away}"] + [gone % (1, s[0]) + q for q in cabin(False)]
     chain += [gone % (2, s[1]) + f"fill {crater} air replace lava", gone % (2, s[1]) + f"fill {rim} smooth_basalt replace magma_block"]
-    chain += [gone % (n + 1, s[n]) + "scoreboard players set #armed range 0" for n in SETUPS]
+    chain += [gone % (n + 1, s[n]) + "scoreboard players set #armed range 0" for n in (0, 1)]
+    # the orbital cannon's lever off, once the last bomb has burst: the ground is put back, over the next ticks
+    chain.append(f"{is_}3 {idle}unless block {s[2]} lever[powered=true] run scoreboard players set #rest range 1")
     # the bunker's light and sign
     chain += [f"{is_}1.. run setblock {light} sea_lantern", f"{is_}0 run setblock {light} polished_deepslate",
               f'{is_}0 run data modify block {armed} front_text.messages[1] set value "nothing"']
@@ -387,22 +423,49 @@ def machine():
         f"{vol}2400 run scoreboard players set #armed range 0",
         f"{vol}2400.. run scoreboard players set #vol range 0",
     ]
+    # the orbital cannon: every pull of FIRE adds forty bombs to the queue, and the lever clicks straight back
+    go = f"{is_}3 if score #snap range matches 0 if block {fire} lever[powered=true] "  # not before the copy is made
+    zx, zz = (ZONE[0] + ZONE[3]) // 2, (ZONE[2] + ZONE[5]) // 2
+    chain += [f"{is_}3 if block {fire} lever[powered=true] {here} as @a[distance=..150] at @s run playsound entity.wither.shoot master @s ~ ~ ~ 1 0.5",
+              go + "run scoreboard players add #orb range 40",
+              f"{is_}3 run setblock {fire} lever[face=floor,facing=north]",
+              "execute if score #orb range matches 400.. run scoreboard players set #orb range 400"]
+    for most in (1, 60, 150):  # the longer the queue, the thicker they fall
+        chain += [f"execute if score #orb range matches {most}.. run summon tnt {zx} 200 {zz} {{fuse:120,Tags:[drop]}}",
+                  f"execute if score #orb range matches {most}.. run scoreboard players remove #orb range 1"]
+    chain += [f"execute as @e[type=tnt,tag=drop] store result entity @s Pos[0] double 1 run random value {ZONE[0]}..{ZONE[3]}",
+              f"execute as @e[type=tnt,tag=drop] store result entity @s Pos[2] double 1 run random value {ZONE[2]}..{ZONE[5]}",
+              "execute as @e[type=tnt,tag=drop] store result entity @s fuse short 1 run random value 112..135",
+              "tag @e[type=tnt,tag=drop] remove drop",
+              f"{is_}3 run kill @e[type=item,{ZSEL}]"]  # what the bombs throw up would pile up by the thousand
+    chain += [f"execute if score #snap range matches {k + 1} run {q}" for k, q in enumerate(slabs(LOW))]
+    chain += ["execute if score #snap range matches 1.. run scoreboard players add #snap range 1",
+              f"execute if score #snap range matches {len(slabs(LOW)) + 2}.. run scoreboard players set #snap range 0",
+              f"execute if score #rest range matches 1 run kill @e[type=falling_block,{ZSEL}]"]
+    chain += [f"execute if score #rest range matches {k + 2} run {q}" for k, q in enumerate(slabs(-LOW))]
+    last = len(slabs(LOW)) + 2
+    chain += [f"execute if score #rest range matches {last} run kill @e[type=item,{ZSEL}]",
+              f"execute if score #rest range matches {last} run scoreboard players set #armed range 0",
+              "execute if score #rest range matches 1.. run scoreboard players add #rest range 1",
+              f"execute if score #rest range matches {last + 1}.. run scoreboard players set #rest range 0"]
     c.append("scoreboard objectives add range dummy")
-    c.extend(f"scoreboard players set #{n} range 0" for n in ("armed", "fly", "vol", "setup", "busy"))
+    c.extend(f"scoreboard players set #{n} range 0" for n in ("armed", "fly", "vol", "setup", "busy", "orb", "snap", "rest"))
     c.extend(f"scoreboard players set #c{n} range {n}" for n in (20, 80))
     width = 12
     rows = -(-len(chain) // width)
-    fill(-6, -8, -10 - rows - 1, -6 + width, -6, -10, "deepslate")
+    assert rows <= 24, "the wall of command blocks would come up into the control room"
+    fill(-6, -8, -45, 6, -6, -12, "deepslate")  # where the blocks used to lie, flat
+    fill(-7, -32, -12, 7, -30 + rows, -10, "deepslate")
     fill(-7, -8, -9, 5, -3, -9, "deepslate_bricks")  # the control room's wall again, in front of the blocks
     for slot in range(5):
         lx, ly, lz = lever(slot)
         put(lx, ly, lz, "lever[face=wall,facing=south]")
         sign(lx, ly + 1, lz, "south", str(slot + 1), SETUPS.get(slot, "spare"))
-    site.rack(chain, (-6, -7, -11), "east", "north", width, power=True)
+    site.rack(chain, (-6, -30, -11), "east", "up", width, power=True)
     c.append("gamerule command_block_output false")
 
 
-PARTS = [bunker, pad, volcano, machine]
+PARTS = [bunker, pad, volcano, floor, machine]
 
 if __name__ == "__main__":
-    kit.build(PARTS, c, timeout=1500, load=[f"{X-20} {BOX[2]} {BOX[3]} {Z+12}"])  # kept loaded while building, so it works from anywhere
+    kit.build(PARTS, c, timeout=1500, load=[f"{ZONE[0]} {ZONE[2]} {ZONE[3]} {Z+12}"])  # kept loaded while building, so it works from anywhere

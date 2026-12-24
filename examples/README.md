@@ -113,12 +113,19 @@ at 355 67 452. Kept loaded while building: 278 371 463 541.
 The bunker's middle 184 -438 (ground block y 70), its control room below; the launch pad at
 184 72 -482; the volcano at 215 -492 (foot y 70, rim y 86) with a village south of it. The
 volcano's box, 196 60 -516 .. 246 91 -452, is copied 120 blocks down and put back each time it is
-armed. Parts: bunker, pad, volcano, machine. Objective `range` (`#armed`, `#fly`, `#vol`, `#setup`,
-`#busy`, `#m`, `#n`, `#c20`, `#c80`, and the score of each volcano bomb). Tags: `rocket`,
+armed. Parts: bunker, pad, volcano, floor, machine. Objective `range` (`#armed`, `#fly`, `#vol`, `#setup`,
+`#busy`, `#orb`, `#snap`, `#rest`, `#tnt`, `#m`, `#n`, `#c20`, `#c80`, and the score of each volcano bomb). Tags: `rocket`,
 `rocket_<piece>` (one per display entity), `stage`, `capsule`, `rocket_seat`, `rider` (the pilot),
-`bomb`, `new`, `south`, `hit`.
-Rack: behind the control room's north wall at y 63, from 178 63 -449, 12 to a row, rows running
-north; its redstone block at 178 62 -449. Kept loaded while building: 164 -516 246 -426.
+`bomb`, `new`, `south`, `hit`, `drop`.
+The orbital cannon (setup 3) bombs `ZONE`, 124 51 -576 .. 246 110 -456: all the ground beyond the
+bunker, pad and volcano included. Arming it copies the zone 78 blocks down (two layers a tick, 30
+ticks); each pull of FIRE queues forty TNT, dropped from y 200 at random; switching its lever off,
+once the last has burst, puts the copy back the same way. Part `floor` is the barrier under the
+zone at y 50, as deep as bombing can dig, and the barrier case round the copy, which keeps water,
+lava and gravel out of the copied sky.
+Rack: a wall of command blocks behind the control room's north wall at z -449, from 178 40 -449,
+12 to a row, rows going up; its redstone block at 178 39 -449. It must stay south of the zone:
+a rack inside it would be copied and run twice. Kept loaded while building: 124 -576 246 -426.
 To add a setup: a slot in SETUPS and its commands in `machine()`.
 
 ## How to add a new build
