@@ -76,11 +76,19 @@ the lift (17 blocks) at z 343, the door closer at z 345.
 
 ### East Shore Mall (`mall.py`)
 Outer wall x 794..854, z 281..341, floor y 71, on ground levelled over 784 275 .. 858 345 (kept
-loaded while building). Parts: site, shell, color, garden, workshop, petstore. Tags `workshop`,
+loaded while building). Parts: site, shell, color, garden, workshop, petstore, bouncy. Tags `workshop`,
 `workshop_show` (item frames), `petstore` (animals, fish, the shopkeeper), `petstore_label`.
 Racks, two under the floor at y 69, rows running south from z 284, each command run only while the
 shop's Restock lever is on: the Workshop's from x 797 (20 to a row), the Pet Store's from x 830
 (12 to a row); redstone blocks under their first blocks.
+The bouncy house is the south-west corner shop (room x 795..820, z 329..340), a tower to y 102.
+Its rack runs all the time: three layers under its floor from 796 68 330, 12 to a row. It gives
+no damage and a jump boost that shrinks with height (III below 8 above the floor, II below 16,
+I below 22, none above), lifts whoever stands on the launch pad, throws back whoever touches a
+slime wall (a wind charge at their feet), and gives a random spawn egg (`EGGS`) to whoever rings
+the bell at the top, once a climb. The climb is `CLIMB`. Objectives `bounce` (`#egg`), `bump`
+(a wait between throws), `rung` (the game's own count of bells rung); tags `bwin`, `bwon`.
+A full rebuild of the mall cuts the tower off at the roof and `bouncy` puts it back.
 
 ### West Shore Arena (`stadium.py`)
 Centre 363 456, walking level y 71, main gate and booth to the east; the iron cage over it has

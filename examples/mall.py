@@ -3,7 +3,7 @@
 
     make script NAME=mall                 build it (again)
     make script NAME=mall ARGS=--dry      count the commands without running them
-    make script NAME=mall ARGS=workshop   rebuild only that part (parts: site, shell, color, garden, workshop, petstore)
+    make script NAME=mall ARGS=workshop   rebuild only that part (parts: site, shell, color, garden, workshop, petstore, bouncy)
 
 The hotel's street turns north around the back of the station, and the mall stands on the
 far side of it, on ground levelled to the street. Inside the outer ring of shops a glass-
@@ -11,8 +11,10 @@ roofed arcade runs all the way round, and inside that is an open garden with win
 a pond, trees and benches. There is an entrance in the middle of each side, under a
 striped awning; banners hang outside, and the arcade has tinted roof lights and floor tiles.
 
-Four big shops fill the corners and four smaller ones the east and west sides. Two are
-fitted out. The pet store, in the north-east, has a pen of big animals and one of small,
+Four big shops fill the corners and four smaller ones the east and west sides. Three are
+fitted out. The bouncy house, in the south-west, is a tower of coloured glass over its shop: a
+slime floor, a launch pad, walls that throw you back, and a climb that gets harder to a bell at
+the top, which gives whoever rings it a random spawn egg. The pet store, in the north-east, has a pen of big animals and one of small,
 fish tanks in its window, and a counter of barrels of spawn eggs, feed and tack with its
 own Restock lever. The other is the Workshop, in the north-west. Its walls are lined with a counter of barrels,
 each holding one kind of base material, with a framed sample above it; crafting tables,
@@ -375,7 +377,98 @@ def petstore():
     rack(36, 3, 12, refill + [f"playsound block.barrel.close block @a {lever} 1 0.8", f"setblock {lever} lever[face=wall,facing=east]"], lever)
 
 
-PARTS = [site, shell, color, garden, workshop, petstore]
+# The bouncy house: the south-west corner shop, raised into a tower. Places inside are (a, y, b): a east and b south
+# from the room's north-west corner, y above the mall's floor; you stand one above a block.
+BOUNCE = ["red", "orange", "yellow", "lime", "light_blue", "magenta"]
+TOP = 31  # the tower's roof
+EGGS = ["cow", "pig", "sheep", "chicken", "rabbit", "horse", "donkey", "llama", "cat", "wolf", "fox", "parrot", "panda", "axolotl", "turtle",
+        "frog", "bee", "goat", "camel", "armadillo", "sniffer", "mooshroom", "ocelot", "allay"]
+# The climb, as (a1, b1, a2, b2, the height you stand at). It winds once and a bit round the walls, and gets harder:
+# big pads two apart with a big jump boost, then narrow ones three apart with a small one, then single blocks with none.
+CLIMB = [(18, 9, 19, 10, 7), (14, 9, 15, 10, 9), (10, 9, 11, 10, 11), (6, 9, 7, 10, 13), (2, 9, 3, 10, 15),
+         (2, 4, 2, 5, 16), (2, 0, 3, 1, 17), (7, 1, 8, 1, 18), (12, 1, 13, 1, 19), (17, 1, 18, 1, 20), (22, 1, 23, 1, 21),
+         (23, 4, 23, 4, 22), (23, 8, 23, 8, 22), (23, 11, 23, 11, 23), (19, 11, 19, 11, 23), (16, 11, 16, 11, 24), (12, 11, 12, 11, 24),
+         (9, 11, 9, 11, 25), (5, 11, 5, 11, 25), (2, 11, 2, 11, 26), (2, 7, 2, 7, 26), (2, 4, 2, 4, 27)]
+
+
+def bouncy():
+    """A trampoline park in a tower: a slime floor, a launch pad, walls that throw you back, and a climb to a bell."""
+    room = kit.Site(X0 + 1, G, Z0 + 48)  # the room's north-west corner; it is 26 by 12 inside
+    room.c = c
+    A, B = 25, 11
+    box = lambda y1, y2, a1=0, b1=0, a2=A, b2=B: "x=%s,y=%s,z=%s,dx=%s,dy=%s,dz=%s" % (*room.at(a1, y1, b1), a2 - a1, y2 - y1, b2 - b1)
+    # the tower: bands of coloured glass between white pillars, over the shop's own walls
+    room.fill(0, 1, 0, A, TOP - 1, B, "air")
+    for k, tint in enumerate(BOUNCE[:5]):
+        y = 6 + 5 * k
+        for a1, b1, a2, b2 in ((-1, -1, A + 1, -1), (-1, B + 1, A + 1, B + 1), (-1, -1, -1, B + 1), (A + 1, -1, A + 1, B + 1)):
+            room.fill(a1, y, b1, a2, y + 4, b2, tint + "_stained_glass")
+            room.fill(a1, y, b1, a2, y, b2, tint + "_concrete")
+        for a in list(range(-1, A + 1, 9)) + [A + 1]:
+            for b in (-1, B + 1):
+                room.fill(a, y + 1, b, a, y + 4, b, "white_concrete")
+                room.put(a, y + 2, b, "pearlescent_froglight")
+        for a in (-1, A + 1):
+            room.fill(a, y + 1, 5, a, y + 4, 6, "white_concrete")
+            room.fill(a, y + 2, 5, a, y + 2, 6, "pearlescent_froglight")
+    room.fill(-1, TOP, -1, A + 1, TOP, B + 1, "white_stained_glass")
+    for a in range(-1, A + 2):
+        for b in (-1, B + 1):
+            room.put(a, TOP + 1, b, BOUNCE[a % 6] + "_wool")
+    for b in range(0, B + 1):
+        for a in (-1, A + 1):
+            room.put(a, TOP + 1, b, BOUNCE[b % 6] + "_wool")
+    for a in range(2, A, 5):  # light everywhere, from blocks that are not seen
+        for b in (2, 6, 10):
+            for y in range(3, TOP, 6):
+                room.put(a, y, b, "light[level=15]")
+    # the floor, and what stands on it
+    room.fill(0, 0, 0, A, 0, B, "slime_block")
+    room.fill(0, 0, 5, 1, 0, 6, "magenta_glazed_terracotta")  # the launch pad
+    room.fill(22, 4, 0, A, 4, B, "light_blue_wool")  # the first ledge, along the east wall
+    room.fill(20, 1, 5, 21, 2, 6, "yellow_wool")  # and the step up to it
+    for a, b, tall, tint in ((16, 8, 1, "red"), (17, 3, 1, "lime"), (11, 5, 2, "orange"), (8, 9, 1, "magenta"), (5, 2, 1, "yellow"), (13, 10, 1, "light_blue")):
+        room.fill(a, 1, b, a + 1, tall, b + 1, tint + "_wool")
+    for a, b in ((6, 6), (14, 2), (9, 2)):  # pillars that throw you back, like the wall behind them
+        room.fill(a, 1, b, a, 3, b, "slime_block")
+    room.fill(4, 1, B + 1, 17, 3, B + 1, "slime_block")
+    room.fill(0, 10, 7, 3, 10, 8, "lime_wool")  # where the launch pad puts you: beside the fourth pad of the climb
+    for k, (a1, b1, a2, b2, y) in enumerate(CLIMB):
+        room.fill(a1, y - 1, b1, a2, y - 1, b2, BOUNCE[k % 6] + ("_wool" if y < 22 else "_concrete"))
+    room.fill(0, 27, 0, 6, 27, 2, "yellow_concrete")  # the top
+    room.fill(0, 27, 0, 0, 27, 2, "gold_block")
+    room.put(0, 28, 1, "bell[attachment=floor,facing=east]")
+    sign(20, 4, 46, "north", "Bouncy", "House")
+    # the machine
+    here, mall_ = box(0, TOP), f"x={X0},y={G},z={Z0},dx={N},dy={TOP},dz={N}"
+    won = "execute if entity @a[tag=bwin] run "
+    chain = [f"scoreboard players add @a[{here}] bump 0", "scoreboard players remove @a[scores={bump=1..}] bump 1",
+             f"effect give @a[{here}] resistance 1 4 true",  # nothing hurts in here
+             f"effect give @a[{box(1, 7)}] jump_boost 1 2 true", f"effect give @a[{box(8, 15)}] jump_boost 1 1 true", f"effect give @a[{box(16, 21)}] jump_boost 1 0 true",
+             f"effect give @a[{box(1, 1.5, 0, 5, 1, 6)}] levitation 1 12 true"]
+    for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        chain.append(f"execute as @a[{here},scores={{bump=0}}] at @s if block ~{dx * 0.7} ~0.5 ~{dz * 0.7} slime_block run "
+                     f"summon wind_charge ~{dx * 0.3} ~0.05 ~{dz * 0.3} {{Motion:[{dx}.0,-0.5,{dz}.0]}}")  # low, so that it lifts as well
+    chain += [f"execute as @a[{here},scores={{bump=0}}] at @s if entity @e[type=wind_charge,distance=..3] run scoreboard players set @s bump 12",
+              f"tag @a[tag=bwon,{box(1, 2)}] remove bwon",  # back on the floor, you may win again
+              f"execute as @a[scores={{rung=1..}},tag=!bwon,{box(27, 30, 0, 0, 8, 4)}] run tag @s add bwin",
+              "scoreboard players set @a[scores={rung=1..}] rung 0",
+              won + f"store result score #egg bounce run random value 0..{len(EGGS) - 1}"]
+    chain += [f"execute if score #egg bounce matches {k} run give @a[tag=bwin] {egg}_spawn_egg" for k, egg in enumerate(EGGS)]
+    chain += [won + f'title @a[{mall_}] title {{text:"We have a winner!",color:"gold"}}',
+              won + 'tellraw @a [{text:"We have a winner! ",color:"gold"},{selector:"@a[tag=bwin]"}]',
+              won + f"execute as @a[{mall_}] at @s run playsound ui.toast.challenge_complete master @s ~ ~ ~ 1 1",
+              won + f"summon firework_rocket {room.centre(13, TOP + 2, 6)} " + '{LifeTime:15,FireworksItem:{id:firework_rocket,components:{fireworks:{explosions:[{shape:large_ball,colors:[I;16766720,16711935]}]}}}}',
+              "scoreboard players set #egg bounce -1", "tag @a[tag=bwin] add bwon", "tag @a[tag=bwin] remove bwin"]
+    c.extend(["scoreboard objectives add bounce dummy", "scoreboard objectives add bump dummy", "scoreboard objectives add rung minecraft.custom:minecraft.bell_ring",
+              "scoreboard players set #egg bounce -1"])
+    room.fill(0, -4, 0, 13, -2, 5, "stone")
+    room.rack(chain, (1, -3, 1), "east", "south", 12, power=True)
+    c.append("gamerule command_block_output false")
+    c.append(f"kill @e[type=item,{here}]")
+
+
+PARTS = [site, shell, color, garden, workshop, petstore, bouncy]
 
 if __name__ == "__main__":
     kit.build(PARTS, c, timeout=1200, load=["%d %d %d %d" % SITE])  # the site is kept loaded while building, so it works from anywhere
