@@ -97,8 +97,8 @@ mall's floor with three chests (`ARMS`: bows, crossbows and tridents; arrows, `B
 explode where they land, TNT, fire charges; fireworks). Beyond the firing line the floor is one
 lower and lined with barrier: side walls, ceiling, far end, and the floor you stand on (y 70) over
 the one you see (y 69), so explosions break only what stands in it: targets (`TARGETS`, three in
-the hay backstop, one hanging), three dummies and a plank hut of TNT. A target at power 15 has
-been hit dead centre: each one adds to `#hits`, shown by an unlabelled text display over the line
+the hay backstop, one hanging), three dummies and a plank hut of TNT. A target giving any
+power has been hit: each hit adds to `#hits`, shown by an unlabelled text display over the line
 (written to a sign at 828 65 332 first, which turns the score into text). The Reset button
 (834 73 340) zeroes it, clears what lies about and clones the whole room back, chests full, from
 a copy kept 20 below (x 827..879, y 49..57, z 328..341), then puts the dummies back. Rack from

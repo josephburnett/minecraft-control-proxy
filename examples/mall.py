@@ -503,7 +503,7 @@ TARGETS = [(50, 49), (54, 54), (58, 58), (62, 51), (66, 56), (70, 49), (75, 53),
 
 def firing_range():
     """The south-east shop, u 34..59 and v 48..59, and on out of the mall to u RANGE. A lobby at the mall's floor, with the
-    chests and the firing line; beyond the line the floor is one lower, with targets to the far wall. A bullseye is counted.
+    chests and the firing line; beyond the line the floor is one lower, with targets to the far wall. Every hit is counted.
     Downrange is lined with barrier (walls, ceiling, far end, and the floor you stand on, over the one you see), so only
     what stands in it can be destroyed; Reset puts back a copy of the whole room, kept under it, chests full."""
     v1, v2 = 48, 59
@@ -583,13 +583,13 @@ def firing_range():
     down = f"x={X0+46},y={G},z={Z0+v1},dx={RANGE-46},dy=5,dz={v2-v1}"
     boom = f"@e[type=arrow,{down},nbt={{inGround:1b,item:{{components:{{\"minecraft:custom_data\":{{boom:1b}}}}}}}}]"
     chain = [f"execute at {boom} run summon tnt ~ ~ ~", f"kill {boom}"]  # a Boom arrow that has landed downrange explodes
-    for n, spot in enumerate(spots):  # a target at full power has been hit dead centre
-        chain += [f"execute store success score #t{n} range if block {pos(*spot)} target[power=15]",
-                  f"execute if score #t{n} range matches 1 if score #o{n} range matches 0 run scoreboard players add #hits range 1",
+    for n, spot in enumerate(spots):  # a target giving any power has been hit; one that is gone has not
+        chain += [f"execute store success score #t{n} range unless block {pos(*spot)} target[power=0]",
+                  f"execute if score #t{n} range matches 1 if score #o{n} range matches 0 if block {pos(*spot)} target run scoreboard players add #hits range 1",
                   f"scoreboard players operation #o{n} range = #t{n} range"]
     was = "execute if score #rs range matches 1 run "  # the button has just been pressed
     chain += [f"execute store success score #press range if block {button} stone_button[powered=true]",
-              "execute store success score #rs range if score #press range matches 1 if score #pressed range matches 0",
+              "execute store success score #rs range if score #press range > #pressed range",  # one test, so that it is written every tick
               was + "scoreboard players set #hits range 0", was + restock,
               was + f"execute as @e[type=!player,type=!item_frame,type=!text_display,{room}] at @s run tp @s ~ -300 ~",
               was + "kill @e[type=!player,y=-400,dy=150]"] + [was + q for q in dummies] + \
