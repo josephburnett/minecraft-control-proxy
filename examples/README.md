@@ -91,14 +91,16 @@ slime wall (a wind charge at their feet), and gives a random spawn egg (`EGGS`) 
 the bell at the top, once a climb. The climb is `CLIMB`. Objectives `bounce` (`#egg`), `bump`
 (a wait between throws), `rung` (the game's own count of bells rung); tags `bwin`, `bwon`.
 A full rebuild of the mall cuts the tower off at the roof and `bouncy` puts it back.
-The firing range is the south-east corner shop (room x 829..852, z 330..339 inside a lining of
-barrier on the walls, under the ceiling and as the floor at y 71; the floor seen is y 70). What
-stands in the room can be destroyed; its copy, chests full, is at y 63..66 under it, and the
-Reset lever (834 73 339, kept in place by the rack) removes what lies about and puts the copy
-back. Rack from 830 69 331, 12 to a row, running all the time: the lever's keeper, the cannon
-(a button on it throws primed TNT down the fourth lane), Boom arrows (tipped arrows with
-`custom_data={boom:1b}`, which explode where they land, in this room only), then the reset.
-Objective `range` (`#fired`); tag `range` (frames, dummies). Stock is `ARMS`.
+The firing range is the south-east corner shop and runs on out of the mall's east wall: room
+x 828..878, z 329..340, the hill cut back round the part outside. The lobby (to x 839) is at the
+mall's floor with three chests (`ARMS`; nothing that breaks blocks), filled from three kept at
+y 65 under them; beyond the firing line the floor is one lower, with targets (`TARGETS`, three in
+the hay backstop, one hanging) and three dummies. A target at power 15 has been hit dead centre:
+each one adds to `#hits`, shown by a text display over the line (written to a sign at 828 65 332
+first, which turns the score into text). The Reset button (834 73 340) zeroes it, refills the
+chests, clears arrows and puts the dummies back. Rack from 830 68 331, 12 to a row, running all
+the time. Objective `range` (`#hits`, `#seen`, `#press`, `#pressed`, `#rs`, `#t<n>`, `#o<n>`);
+tags `range` (frames, dummies, displays), `dummy`, `range_score`.
 The Upsizer is the east side's north shop (room x 842..853, z 295..307), its roof raised to y 84.
 The north half has a wall of buttons at z 295: six rows (`MORPH`, top row first: size, speed,
 jump, step, gravity, safe fall), each a sign, a lever and nine buttons from smallest to biggest,

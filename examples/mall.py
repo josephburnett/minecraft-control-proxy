@@ -483,104 +483,114 @@ def tipped(name, effect=None, color=0, more=""):
     return f'tipped_arrow[potion_contents={{custom_color:{color},custom_effects:[{effect}]}},item_name="{name}"{more}]'
 
 
-BOOM = tipped("Boom arrow", '{id:"minecraft:glowing",duration:20}', 16724016, ",custom_data={boom:1b}")  # the range's machine makes it explode
 ROCKET = 'firework_rocket[fireworks={flight_duration:1,explosions:[{shape:"large_ball",colors:[I;16724016,16766720]}]}]'
-# The firing range's three chests: (the sample framed above it, its stock as (item, count, stacks)).
+# The firing range's three chests: (the sample framed above it, its stock as (item, count, stacks)). Nothing that breaks blocks.
 ARMS = [
-    ("bow", [("bow", 1, 3), ("bow" + ench(power=5), 1, 1), ("bow" + ench(flame=1, punch=2), 1, 1), ("bow" + ench(infinity=1), 1, 1), ("crossbow", 1, 3),
+    ("bow", [("bow", 1, 3), ("bow" + ench(power=5), 1, 1), ("bow" + ench(punch=2), 1, 1), ("bow" + ench(infinity=1), 1, 1), ("crossbow", 1, 3),
              ("crossbow" + ench(multishot=1), 1, 1), ("crossbow" + ench(piercing=4), 1, 1), ("crossbow" + ench(quick_charge=3), 1, 2),
              ("trident" + ench(loyalty=3), 1, 2), ("shield", 1, 2)]),
-    ("spectral_arrow", [("arrow", 64, 8), ("spectral_arrow", 64, 2), (tipped("poison"), 64, 1), (tipped("slowness"), 64, 1), (tipped("harming"), 64, 1),
+    ("spectral_arrow", [("arrow", 64, 12), ("spectral_arrow", 64, 3), (tipped("poison"), 64, 1), (tipped("slowness"), 64, 1), (tipped("harming"), 64, 1),
                         (tipped("Floaty arrow", '{id:"minecraft:levitation",duration:100,amplifier:2}', 13434879), 64, 1),
-                        (tipped("Wither arrow", '{id:"minecraft:wither",duration:200,amplifier:1}', 3355443), 64, 1), (BOOM, 64, 3)]),
-    ("tnt", [(ROCKET, 64, 4), ("wind_charge", 64, 2), ("tnt", 64, 2), ("flint_and_steel", 1, 2), ("fire_charge", 64, 1), ("snowball", 16, 3), ("egg", 16, 2),
-             ('splash_potion[potion_contents={potion:"minecraft:harming"}]', 1, 4)]),
+                        (tipped("Wither arrow", '{id:"minecraft:wither",duration:200,amplifier:1}', 3355443), 64, 1)]),
+    ("snowball", [(ROCKET, 64, 4), ("wind_charge", 64, 2), ("snowball", 16, 4), ("egg", 16, 3), ('splash_potion[potion_contents={potion:"minecraft:harming"}]', 1, 4)]),
 ]
+RANGE = 84  # the firing range's far end, as u: the room runs out of the mall's east wall (u 60) to here
+# Its targets, as (u, v): each on a post, a lamp over it that lights when it is hit. Three more are in the backstop and one hangs.
+TARGETS = [(50, 49), (54, 54), (58, 58), (62, 51), (66, 56), (70, 49), (75, 53), (79, 57)]
 
 
 def firing_range():
-    """The south-east shop: u 34..59, v 48..59. Barrier lines its walls and ceiling and is its floor, so only what
-    stands in the room can be destroyed; a copy of the room, kept under it, is what the Reset lever puts back."""
-    u1, v1, u2, v2 = 35, 49, 58, 58  # the room inside the lining
-    room = f"x={X0+u1},y={G+1},z={Z0+v1},dx={u2-u1},dy=3,dz={v2-v1}"
-    # no windows: the shop front, and the high windows of the outer walls
+    """The south-east shop, u 34..59 and v 48..59, and on out of the mall to u RANGE. A lobby at the mall's floor, with the
+    chests and the firing line; beyond the line the floor is one lower, with targets to the far wall. A bullseye is counted."""
+    v1, v2 = 48, 59
+    room = f"x={X0+34},y={G},z={Z0+v1},dx={RANGE-34},dy=5,dz={v2-v1}"
+    c.append(f"kill @e[tag=range,x={X0+33},y={G-9},z={Z0+47},dx={RANGE-32},dy=16,dz=13]")
+    c.append(f"kill @e[type=item,{room}]")
+    # the ground east of the mall is a hill: cut it back from where the room goes, and from over it
+    x1, z1, x2, z2 = X0 + 61, Z0 + v1 - 4, X0 + RANGE + 4, Z0 + v2 + 5
+    c.extend(kit.fills(x1, G + 1, z1, x2, G + 18, z2, "air"))
+    for tag in ("#minecraft:leaves", "#minecraft:logs"):
+        c.extend(kit.fills(x1, G + 19, z1, x2, G + 32, z2, f"air replace {tag}"))
+    c.extend(kit.fills(x1, G, z1, x2, G, z2, "grass_block"))
+    # the shell of the part outside, as the mall is built: wall, trim at its foot, a blue band, a roof and a parapet
+    fill(61, -2, v1 - 1, RANGE + 1, 6, v2 + 1, WALL)
+    fill(61, 1, v1 - 1, RANGE + 1, 1, v2 + 1, TRIM)
+    fill(61, 6, v1 - 1, RANGE + 1, 6, v2 + 1, "light_blue_concrete")
+    fill(61, 6, v1, RANGE, 6, v2, "smooth_stone")
+    fill(61, 7, v1 - 1, RANGE + 1, 7, v2 + 1, TRIM)
+    fill(61, 7, v1, RANGE, 7, v2, "air")
+    # no windows: the shop front, and the high windows of the outer walls; then the room itself, through the mall's east wall
     fill(34, 1, RING + 34, 46, 4, RING + 34, WALL)
-    fill(39, 1, RING + 34, 41, 3, RING + 34, "air")
     fill(35, 4, N, 57, 5, N, WALL)
     fill(N, 4, 48, N, 5, 57, WALL)
+    fill(34, 1, v1, RANGE, 5, v2, "air")
+    fill(39, 1, RING + 34, 41, 3, RING + 34, "air")
     sign(40, 4, RING + 33, "north", "Firing", "Range")
-    # the lining, the floor one lower with the barrier over it, and light that cannot be broken
-    c.append(f"kill @e[tag=range,x={X0+33},y={G-1},z={Z0+47},dx=27,dy=7,dz=13]")
-    fill(34, 1, 48, 59, 5, 59, "barrier")
-    fill(u1, 1, v1, u2, 4, v2, "air")
-    fill(39, 1, 48, 41, 3, 48, "air")
-    fill(34, 0, 48, 59, 0, 59, "barrier")
-    fill(34, -1, 48, 59, -1, 59, "gray_concrete")
-    fill(46, -1, v1, 46, -1, v2, "yellow_concrete")  # the firing line
-    for u in (49, 52, 55, 58):
+    fill(34, -9, v1, 59, -2, v2, "dirt")  # where the old copy and rack were
+    fill(34, -1, v1, 45, 0, v2, "gray_concrete")  # the lobby's floor, at the mall's level
+    fill(45, 0, v1, 45, 0, v2, "yellow_concrete")  # the firing line: its edge
+    fill(46, 0, v1, RANGE, 0, v2, "air")  # beyond it the floor is one lower
+    fill(46, -2, v1, RANGE, -1, v2, "gray_concrete")
+    for u in range(50, RANGE, 5):
         fill(u, -1, v1, u, -1, v2, "white_concrete")
-    for u in range(36, u2, 4):
+    for u in range(36, RANGE, 4):
         for v in (50, 54, 57):
-            put(u, 4, v, "light[level=15]")
-    # the way in: a wall to walk round, with barrier behind it, so that a blast in the range does not reach the arcade
-    fill(38, 1, 50, 42, 4, 50, "gray_concrete")
-    fill(38, 1, 51, 42, 4, 51, "barrier")
-    # the weapons wall, on the right as you come in: three chests, with frames over them and more frames beside
+            put(u, 5, v, "light[level=15]")
+    # the weapons wall, on the right as you come in: three chests, filled from three kept under the floor, with frames over them
     for k, (sample, items) in enumerate(ARMS):
-        v = 53 + k
-        put(u1, 1, v, "chest[facing=east,type=single]")
+        put(34, -6, 53 + k, "chest[facing=east,type=single]")
         slots = [(item, count) for item, count, stacks in items for _ in range(stacks)]
-        c.extend(f"item replace block {pos(u1, 1, v)} container.{n} with {item} {count}" for n, (item, count) in enumerate(slots))
-    shown = {49: "crossbow", 50: "trident", 51: "shield", 53: "bow", 54: "spectral_arrow", 55: "tnt", 56: "firework_rocket", 57: "wind_charge", 58: "target"}
+        c.extend(f"item replace block {pos(34, -6, 53 + k)} container.{n} with {item} {count}" for n, (item, count) in enumerate(slots))
+    restock = f"clone {pos(34, -6, 53)} {pos(34, -6, 55)} {pos(34, 1, 53)}"
+    c.append(restock)
+    shown = {49: "crossbow", 50: "trident", 51: "shield", 53: "bow", 54: "spectral_arrow", 55: "snowball", 56: "firework_rocket", 57: "wind_charge", 58: "target"}
     for v, item in shown.items():
-        c.append("summon item_frame %s {Facing:5b,Fixed:1b,Invulnerable:1b,Tags:[range],Item:{id:%s}}" % (pos(u1, 3, v), item))
-    # the firing line: a counter in three lanes, and the cannon in the fourth, furthest from the door
-    for v in (51, 54):
+        c.append("summon item_frame %s {Facing:5b,Fixed:1b,Invulnerable:1b,Tags:[range],Item:{id:%s}}" % (pos(34, 3, v), item))
+    # the firing line: a bench along the edge, in three lanes
+    fill(45, 1, v1, 45, 1, v2, "spruce_slab")
+    for v in (52, 55):
         fill(43, 1, v, 45, 3, v, "gray_concrete")
-    for v in (49, 50, 52, 53, 55, 56):
-        put(45, 1, v, "spruce_slab")
-    fill(43, 1, 57, 44, 1, 57, "spruce_planks")
-    put(43, 2, 57, "black_concrete")
-    put(44, 2, 57, "dispenser[facing=east]")
-    button = pos(43, 3, 57)
-    put(43, 3, 57, "stone_button[face=floor,facing=east]")
-    # downrange: targets with a lamp that lights when they are hit, nearer and further; things to blow up; a backstop
-    fill(u2, 1, v1, u2, 4, v2, "hay_block")
-    for v in (50, 53, 56):
-        put(u2, 2, v, "target")
-    for u, v in ((49, 49), (52, 53), (55, 55), (51, 56), (56, 50)):
-        put(u, 1, v, "spruce_fence")
-        put(u, 2, v, "target")
+    # downrange: a backstop of hay, and the targets
+    fill(RANGE, 0, v1, RANGE, 5, v2, "hay_block")
+    spots = [(RANGE, 2, v) for v in (50, 53, 57)] + [(u, 2, v) for u, v in TARGETS] + [(60, 4, 53)]
+    for u, v in TARGETS:
+        fill(u, 0, v, u, 1, v, "spruce_fence")
         put(u, 3, v, "redstone_lamp")
-    fill(48, 4, 52, 48, 4, 52, "iron_chain")
-    put(48, 3, 52, "target")
-    fill(53, 1, 57, 56, 2, 58, "oak_planks")  # a hut for the cannon
-    fill(54, 1, 57, 55, 1, 58, "tnt")
-    fill(53, 3, 57, 56, 3, 58, "oak_slab")
-    dummies = ["summon armor_stand %s {Tags:[range],Rotation:[90f,0f],equipment:{head:{id:carved_pumpkin},chest:{id:leather_chestplate}}}"
-               % mall.centre(u, 1, v) for u, v in ((50, 52), (54, 50), (57, 54))]
-    # the Reset lever, straight across from the door, and the copy it puts back (its chests are full)
-    lever, lever_block = pos(40, 2, 58), "lever[face=wall,facing=north]"
-    put(40, 2, 58, lever_block)
-    sign(40, 3, 58, "north", "", "Reset")
-    copy = f"clone {pos(u1, -8, v1)} {pos(u2, -5, v2)} {pos(u1, 1, v1)}"
-    c.append(f"kill @e[type=item,{room}]")
-    c.append(f"clone {pos(u1, 1, v1)} {pos(u2, 4, v2)} {pos(u1, -8, v1)}")
+    put(60, 5, 53, "iron_chain")
+    for spot in spots:
+        put(*spot, "target")
+    dummies = ["summon armor_stand %s {Tags:[range,dummy],Rotation:[90f,0f],equipment:{head:{id:carved_pumpkin},chest:{id:leather_chestplate}}}"
+               % mall.centre(u, 0, v) for u, v in ((52, 52), (64, 54), (73, 50))]
     c.extend(dummies)
-    gone = f"@e[type=!player,type=!item_frame,{room}]"
-    # the copy comes last: it holds the lever, switched off, and so ends the reset
-    reset = [f"execute as {gone} at @s run tp @s ~ -300 ~", "kill @e[type=!player,y=-400,dy=150]"] + dummies + \
-            [f"playsound block.anvil.use block @a {lever} 1 1.4", copy]
-    always = [f"execute unless block {lever} lever run setblock {lever} {lever_block}",  # the lever cannot be lost
-              f"execute if block {button} stone_button[powered=true] if score #fired range matches 0 run summon tnt {mall.centre(45, 2, 57)} {{fuse:30,Motion:[1.0,0.28,0.0]}}",
-              f"execute store success score #fired range if block {button} stone_button[powered=true]",
-              # a Boom arrow that has landed, in here, explodes
-              f"execute at @e[type=arrow,{room},nbt={{inGround:1b,item:{{components:{{\"minecraft:custom_data\":{{boom:1b}}}}}}}}] run summon tnt ~ ~ ~",
-              f"kill @e[type=arrow,{room},nbt={{inGround:1b,item:{{components:{{\"minecraft:custom_data\":{{boom:1b}}}}}}}}]"]
-    chain = always + [f"execute if block {lever} lever[powered=true] run " + q for q in reset]
-    c.extend(["scoreboard objectives add range dummy", "scoreboard players set #fired range 0"])
-    fill(36, -3, 50, 47, -2, 51, "stone")
-    mall.rack(chain, (36, -2, 50), "east", "south", 12, power=True)
+    # the score, hung over the firing line, and the Reset button, straight across from the door
+    c.append("summon text_display %s {Tags:[range,range_score],Rotation:[90f,0f],transformation:{translation:[0f,0f,0f],scale:[4f,4f,4f],"
+             "left_rotation:[0f,0f,0f,1f],right_rotation:[0f,0f,0f,1f]},text:\"0\",background:0}" % mall.centre(50, 3, 53))
+    c.append("summon text_display %s {Tags:[range],Rotation:[90f,0f],text:\"BULLSEYES\",background:0}" % ("%s %s %s" % (X0 + 50.5, G + 4.4, Z0 + 53.5)))
+    button, note = pos(40, 2, 59), pos(34, -6, 51)
+    put(40, 2, 59, "stone_button[face=wall,facing=north]")
+    sign(40, 3, 59, "north", "", "Reset")
+    put(34, -6, 51, "oak_sign")  # the score is written here, which turns it into text, and copied to the display
+    chain = []
+    for n, spot in enumerate(spots):  # a target at full power has been hit dead centre
+        chain += [f"execute store success score #t{n} range if block {pos(*spot)} target[power=15]",
+                  f"execute if score #t{n} range matches 1 if score #o{n} range matches 0 run scoreboard players add #hits range 1",
+                  f"scoreboard players operation #o{n} range = #t{n} range"]
+    was = "execute if score #rs range matches 1 run "  # the button has just been pressed
+    chain += [f"execute store success score #press range if block {button} stone_button[powered=true]",
+              "execute store success score #rs range if score #press range matches 1 if score #pressed range matches 0",
+              was + "scoreboard players set #hits range 0", was + restock,
+              was + f"kill @e[type=#minecraft:arrows,{room}]", was + f"kill @e[type=trident,{room}]", was + f"kill @e[type=item,{room}]",
+              was + "kill @e[tag=dummy,tag=range]"] + [was + q for q in dummies] + \
+             [was + f"playsound block.anvil.use block @a {button} 1 1.4",
+              "scoreboard players operation #pressed range = #press range",
+              f"execute unless score #hits range = #seen range if score #hits range matches 1.. run playsound block.bell.use block @a {mall.centre(45, 2, 53)} 1 1.6",
+              "execute unless score #hits range = #seen range run data merge block %s {front_text:{messages:[{score:{name:\"#hits\",objective:\"range\"}},\"\",\"\",\"\"]}}" % note,
+              f"execute unless score #hits range = #seen range run data modify entity @e[tag=range_score,limit=1] text set from block {note} front_text.messages[0]",
+              "scoreboard players operation #seen range = #hits range"]
+    c.extend(["scoreboard objectives add range dummy", "scoreboard players set #hits range 0", "scoreboard players set #seen range -1", "scoreboard players set #pressed range 0"])
+    c.extend(f"scoreboard players set #o{n} range 0" for n in range(len(spots)))
+    fill(35, -5, 49, 47, -3, 55, "stone")
+    mall.rack(chain, (36, -3, 50), "east", "south", 12, power=True)
     c.append("gamerule command_block_output false")
 
 
@@ -815,4 +825,4 @@ def field():
 PARTS = [site, shell, color, garden, workshop, petstore, bouncy, firing_range, upsizer, field]
 
 if __name__ == "__main__":
-    kit.build(PARTS, c, timeout=1200, load=["%d %d %d %d" % SITE, "%d %d %d %d" % (FIELD[0], FIELD[1] - 1, FIELD[2] + 1, FIELD[3] + 1)])  # the site is kept loaded while building, so it works from anywhere
+    kit.build(PARTS, c, timeout=1200, load=["%d %d %d %d" % SITE, "%d %d %d %d" % (X0 + 61, Z0 + 44, X0 + RANGE + 4, Z0 + 64), "%d %d %d %d" % (FIELD[0], FIELD[1] - 1, FIELD[2] + 1, FIELD[3] + 1)])  # the site is kept loaded while building, so it works from anywhere
