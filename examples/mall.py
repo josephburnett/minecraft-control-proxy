@@ -593,6 +593,7 @@ MORPH = [("scale", (0.125, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4)),
          ("gravity", (0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 5)),
          ("safe_fall_distance", (0, 0.25, 0.5, 0.75, 1, 2, 4, 10, 100))]
 MTOP = 13  # the Upsizer's roof
+LAMPS = ((50, 21), (57, 21), (50, 25), (57, 25), (53, 23))  # the lamps in the pen's roof, as u, v
 
 
 def upsizer():
@@ -626,7 +627,7 @@ def upsizer():
         put(u, 1, 27, stripe)
     for v in range(20, 27):
         put(47, 1, v, ("yellow" if v % 2 else "black") + "_concrete")
-    for u, v in ((50, 21), (57, 21), (50, 25), (57, 25), (53, 23)):
+    for u, v in LAMPS:
         put(u, MTOP, v, "sea_lantern")
     for u in (51, 56):
         for v in (21, 25):
@@ -660,8 +661,9 @@ def upsizer():
     fill(48, 4, 17, 58, 4, 18, "waxed_copper_grate")
     put(59, 4, 17, "waxed_copper_grate")
     fill(59, 1, 18, 59, 4, 18, "ladder[facing=west]")
-    blever = pos(59, 2, 17)
-    put(59, 2, 17, "lever[face=wall,facing=west]")
+    blever, bout = pos(59, 2, 17), pos(61, 2, 19)  # the hangar door's buttons: by the other controls, and outside on its frame
+    put(59, 2, 17, "stone_button[face=wall,facing=west]")
+    put(61, 2, 19, "stone_button[face=wall,facing=east]")
     fill(60, 1, 17, 60, 3, 17, "lime_concrete")  # the two levers that matter, side by side, on colour: green the door, red the change
     fill(60, 1, 16, 60, 3, 16, "red_concrete")
     # the wall: a lever and nine buttons to a row, and the one lever that does it
@@ -705,7 +707,7 @@ def upsizer():
     chain += [has % ("#go", 1) + f"at @e[type=!item,{pen}] run particle poof ~ ~1 ~ 0.6 1 0.6 0.05 40",
               has % ("#go", 1) + f"run playsound block.beacon.power_select block @a {go} 1 1.3",
               has % ("#go", 1) + f"run setblock {go} lever[face=wall,facing=west]",
-              f"execute store success score #b morph if block {blever} lever[powered=true]",
+              f"execute store success score #p morph if block {blever} stone_button[powered=true]",
               f"execute unless score #b morph = #ob morph run playsound block.iron_door.open block @a {pos(59, 3, 23)} 2 0.5",
               "scoreboard players operation #ob morph = #b morph",
               # the pen's doors: either button opens both for three seconds (strict, or each half would copy the other and stay as it was)
@@ -725,14 +727,34 @@ def upsizer():
     # RESET: every row's lever off, and its choice back to the middle
     chain.append(f"execute if block {reset} stone_button[powered=true] run fill {pos(49, 1, 15)} {pos(49, 6, 15)} lever[face=wall,facing=south]")
     chain += [f"execute if block {reset} stone_button[powered=true] run scoreboard players set #s{r} morph 4" for r in range(6)]
+    # lightning in the pen when it is done, from a second rack: thunder, and a second of sparks, flashes and flickering lamps (#fx runs 20 to -1)
+    mid = mall.centre(53, 5, 23)
+    fx = "execute if score #fx morph matches 0.. if score #fq morph matches %d run "
+    flash = [has % ("#go", 1) + "run scoreboard players set #fx morph 20",
+              has % ("#go", 1) + f"run playsound entity.lightning_bolt.thunder block @a {mid} 1 1.3",
+              has % ("#go", 1) + f"run playsound entity.lightning_bolt.impact block @a {mid} 1 1",
+              "scoreboard players set #four morph 4",
+              "scoreboard players operation #fq morph = #fx morph",
+              "scoreboard players operation #fq morph %= #four morph"]
+    flash += [fx % 2 + f"setblock {pos(u, MTOP, v)} iron_block" for u, v in LAMPS] + [fx % 0 + f"setblock {pos(u, MTOP, v)} sea_lantern" for u, v in LAMPS]
+    flash += [fx % 2 + f"particle electric_spark {mid} 5 4 3 0.5 300 force",
+              fx % 0 + f"particle flash{{color:[1.0,1.0,1.0,1.0]}} {mid} 4 3 2 0 6 force",
+              "execute if score #fx morph matches 0.. run scoreboard players remove #fx morph 1",
+              # the hangar door: a press of either button (#p, the inside one read by the first rack) opens it or shuts it (#b)
+              f"execute if block {bout} stone_button[powered=true] run scoreboard players set #p morph 1",
+              "execute if score #p morph matches 1 if score #op morph matches 0 run scoreboard players add #b morph 1",
+              "execute if score #b morph matches 2.. run scoreboard players set #b morph 0",
+              "scoreboard players operation #op morph = #p morph"]
     c.append("scoreboard objectives add morph dummy")
     c.extend(f"scoreboard players set #s{r} morph 4" for r in range(6))
     c.extend(f"scoreboard players set #o{r} morph -2" for r in range(6))
-    c.extend(["scoreboard players set #ob morph 0", "scoreboard players set #d morph 0", "scoreboard players set #pd morph 0"])
+    c.extend(["scoreboard players set #ob morph 0", "scoreboard players set #d morph 0", "scoreboard players set #pd morph 0",
+              "scoreboard players set #b morph 0", "scoreboard players set #op morph 0", "scoreboard players set #fx morph -1"])
     rows = -(-len(chain) // 12)
     assert rows <= 21, "the Upsizer's command blocks would come up through the floor"
     fill(47, -24, 13, 60, -1, 15, "stone")
     mall.rack(chain, (48, -22, 14), "east", "up", 12, power=True)
+    mall.rack(flash, (48, -22, 15), "east", "up", 12, power=True)  # a rack of its own beside the first, which is full
     c.append("gamerule command_block_output false")
 
 
