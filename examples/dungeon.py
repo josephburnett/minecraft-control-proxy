@@ -168,13 +168,16 @@ def doors_room(lv, i, rnd, doors, to, name):
         else:
             flag = f"a{k}"
             flags.append(flag)
-            summons = {"zombies": [f"summon zombie {spot(0, 0)}", f"summon zombie {spot(1, 1)}"], "skeleton": [f"summon skeleton {spot(0, 0)} {BOW}"],
+            summons = {"zombies": [f"summon zombie {spot(0, 0)} {KEPT}", f"summon zombie {spot(1, 1)} {KEPT}"], "skeleton": [f"summon skeleton {spot(0, 0)} {BOW}"],
                        "bats": [f"summon bat {spot(dx, dz)}" for dx in (0, 1) for dz in (0, 1, 2)]}[kind]
             chain += once(flag, opened, summons)
     return chain, flags
 
 
-BOW = '{equipment:{mainhand:{id:"minecraft:bow"}}}'
+# The Control Room's mob guard kills hostile mobs near anyone in a diamond helmet, but spares those tagged `specimen`:
+# the dungeon's mobs are, or its surprises would vanish as they appeared.
+KEPT = "{Tags:[specimen]}"
+BOW = '{Tags:[specimen],equipment:{mainhand:{id:"minecraft:bow"}}}'
 doors_room.ok = lambda rc, oc: rc[1] >= ROOM[0] + 2 and oc[1] >= ROOM[0] + 2  # no doorway into the closets at the north end
 
 
@@ -233,16 +236,19 @@ def ambush_room(lv, i, rnd, doors, to, name):
     chain = pit(lv, MID, MID, MID + 1, MID + 1, to, name, is_open=False)
     bars = [f"fill {lv.pos(x1, 1, z1)} {lv.pos(x2, 3, z2)} %s" for x1, z1, x2, z2 in (gap(a, b) for a, b in doors)]
     spot = lambda dx, dz: kit.centre(*lv.at(R0 + dx, 1, R0 + dz))
-    mobs = [f"summon zombie {spot(1, 1)} {{Tags:[maze_mob]}}", f"summon zombie {spot(12, 12)} {{Tags:[maze_mob]}}", f"summon zombie {spot(1, 12)} {{Tags:[maze_mob]}}",
-            f"summon skeleton {spot(12, 1)} {{Tags:[maze_mob],equipment:{{mainhand:{{id:\"minecraft:bow\"}}}}}}", f"summon spider {spot(6, 1)} {{Tags:[maze_mob]}}"]
+    mobs = [f"summon zombie {spot(1, 1)} {{Tags:[maze_mob,specimen]}}", f"summon zombie {spot(12, 12)} {{Tags:[maze_mob,specimen]}}", f"summon zombie {spot(1, 12)} {{Tags:[maze_mob,specimen]}}",
+            f"summon skeleton {spot(12, 1)} {{Tags:[maze_mob,specimen],equipment:{{mainhand:{{id:\"minecraft:bow\"}}}}}}", f"summon spider {spot(6, 1)} {{Tags:[maze_mob,specimen]}}"]
     room = who(box(lv, R0, 0, R0, R1, 4, R1))
     chain += once("t3", "if entity " + who(box(lv, MID - 2, 0, MID - 2, MID + 3, 4, MID + 3)),
                   [b % "iron_bars" for b in bars] + mobs + [f'title {room} title {{text:"Ambush!",color:"red"}}',
                                                             f"execute as {room} at @s run playsound block.iron_door.close master @s ~ ~ ~ 1 0.5"])
-    won = "execute if score #t3 maze matches 1 unless entity @e[tag=maze_mob] run "
+    # the way down opens when they are all dead, and never in the first three seconds
+    chain.append("execute if score #t3 maze matches 1 run scoreboard players add #amb maze 1")
+    chain.append("execute if score #t3 maze matches 1 if score #amb maze matches 60.. unless entity @e[tag=maze_mob] run scoreboard players set #t3 maze 2")
+    won = "execute if score #t3 maze matches 2 run "
     chain += [won + b % "air" for b in bars] + [won + f"fill {lv.pos(MID, 0, MID)} {lv.pos(MID + 1, 0, MID + 1)} air",
-                                                  won + f"execute as {room} at @s run playsound entity.player.levelup master @s ~ ~ ~ 1 1", won + "scoreboard players set #t3 maze 2"]
-    return chain, ["t3"]
+                                                  won + f"execute as {room} at @s run playsound entity.player.levelup master @s ~ ~ ~ 1 1", won + "scoreboard players set #t3 maze 3"]
+    return chain, ["t3", "amb"]
 
 
 def lever_room(lv, i, rnd, doors, to, name):
@@ -256,7 +262,7 @@ def lever_room(lv, i, rnd, doors, to, name):
         lv.put(x, 2, z, "lever[face=floor,facing=north]")
         near = lambda dx, dz: kit.centre(*lv.at(x + dx, 1, z + dz))
         does = {"open": [f"fill {lv.pos(MID, 0, MID)} {lv.pos(MID + 1, 0, MID + 1)} air", f"execute as {room} at @s run playsound entity.player.levelup master @s ~ ~ ~ 1 1"],
-                "mobs": [f"summon zombie {near(1, 1)}", f"summon zombie {near(-1, 1)}", f"summon zombie {near(1, -1)}"],
+                "mobs": [f"summon zombie {near(1, 1)} {KEPT}", f"summon zombie {near(-1, 1)} {KEPT}", f"summon zombie {near(1, -1)} {KEPT}"],
                 "dark": [f"effect give {room} darkness 20", f"summon bat {near(1, 0)}", f"summon bat {near(0, 1)}", f"summon bat {near(-1, 0)}", f"summon bat {near(0, -1)}"],
                 "tnt": [f"summon tnt {kit.centre(*lv.at(x + 1, 1, z))} {{fuse:60}}"]}[kind]
         chain += once(f"l{k}", f"if block {lv.pos(x, 2, z)} lever[powered=true]", does)
