@@ -3,7 +3,7 @@
 
     make script NAME=mall                 build it (again)
     make script NAME=mall ARGS=--dry      count the commands without running them
-    make script NAME=mall ARGS=workshop   rebuild only that part (parts: site, shell, color, garden, workshop, petstore, bouncy, firing_range)
+    make script NAME=mall ARGS=workshop   rebuild only that part (parts: site, shell, color, garden, workshop, petstore, bouncy, firing_range, upsizer)
 
 The hotel's street turns north around the back of the station, and the mall stands on the
 far side of it, on ground levelled to the street. Inside the outer ring of shops a glass-
@@ -11,8 +11,10 @@ roofed arcade runs all the way round, and inside that is an open garden with win
 a pond, trees and benches. There is an entrance in the middle of each side, under a
 striped awning; banners hang outside, and the arcade has tinted roof lights and floor tiles.
 
-Four big shops fill the corners and four smaller ones the east and west sides. Three are
-fitted out. The bouncy house, in the south-west, is a tower of coloured glass over its shop: a
+Four big shops fill the corners and four smaller ones the east and west sides. The corners
+and one side shop are fitted out. The Upsizer, on the east side, has a wall of buttons, a row for
+each of six things about a mob (its size, speed, jump, step, gravity and safe fall), and a pen:
+choose, pull Transmogrify, and everything in the pen is changed. A barn door lets the big ones out. The bouncy house, in the south-west, is a tower of coloured glass over its shop: a
 slime floor, a launch pad, walls that throw you back, and a climb that gets harder to a bell at
 the top, which gives whoever rings it a random spawn egg. The pet store, in the north-east, has a pen of big animals and one of small,
 fish tanks in its window, and a counter of barrels of spawn eggs, feed and tack with its
@@ -580,7 +582,97 @@ def firing_range():
     c.append("gamerule command_block_output false")
 
 
-PARTS = [site, shell, color, garden, workshop, petstore, bouncy, firing_range]
+# The Upsizer's wall: a row of nine buttons for each of these, top row first: the attribute, then what it is
+# multiplied by from the smallest button to the biggest. The middle is the mob's own.
+MORPH = [("scale", (0.125, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4)),
+         ("movement_speed", (0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 5)),
+         ("jump_strength", (0, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4)),
+         ("step_height", (0, 0.25, 0.5, 0.75, 1, 2, 3, 5, 8)),
+         ("gravity", (0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 5)),
+         ("safe_fall_distance", (0, 0.25, 0.5, 0.75, 1, 2, 4, 10, 100))]
+MTOP = 13  # the Upsizer's roof
+
+
+def upsizer():
+    """The east side's north shop, u 48..59, v 14..26, its roof raised: a wall of buttons, and a pen for what is to be changed."""
+    fill(47, 6, 13, 60, MTOP, 27, WALL)
+    fill(47, MTOP, 13, 60, MTOP, 27, "smooth_stone")
+    fill(60, 6, 13, 60, 6, 27, "light_blue_concrete")
+    fill(48, 1, 14, 59, MTOP - 1, 26, "air")
+    fill(48, 0, 14, 59, 0, 19, "smooth_stone")
+    fill(48, 0, 20, 59, 0, 26, "coarse_dirt")
+    fill(47, 1, 14, 47, 4, 26, GLASS)  # the front: the doorway moves north, to the half with the controls
+    fill(47, 1, 16, 47, 3, 18, "air")
+    fill(47, 7, 15, 47, MTOP - 2, 25, GLASS)
+    sign(46, 4, 17, "west", "The", "Upsizer")
+    for u, v in ((50, 21), (57, 21), (50, 25), (57, 25), (53, 23), (53, 16)):  # no skylight: the sun would burn the undead in the pen
+        put(u, MTOP, v, "sea_lantern")
+    for u in (50, 57):
+        for v in (17, 21, 25):
+            put(u, 5, v, "light[level=15]")
+    # the pen: glass across the room, a double door in it, and the barn door in the back wall
+    fill(48, 1, 19, 59, MTOP - 1, 19, GLASS)
+    fill(48, 1, 19, 59, 1, 19, "spruce_planks")
+    for u, hinge in ((53, "left"), (54, "right")):
+        for y, half in ((1, "lower"), (2, "upper")):
+            put(u, y, 19, f"spruce_door[half={half},facing=south,hinge={hinge}]")
+    put(61, 3, 24, "air")  # the banner that hung where the barn door is
+    barn = f"{pos(60, 1, 20)} {pos(60, 8, 26)}"
+    c.append(f"fill {barn} spruce_planks")
+    blever = pos(59, 2, 17)
+    put(59, 2, 17, "lever[face=wall,facing=west]")
+    sign(59, 3, 17, "west", "", "Barn door")
+    # the wall: a lever and nine buttons to a row, and the one lever that does it
+    fill(48, 1, 14, 59, MTOP - 1, 14, "gray_concrete")
+    for y in range(1, 7):
+        put(48, y, 15, "lever[face=wall,facing=south]")
+        for k in range(9):
+            put(49 + k, y, 15, "stone_button[face=wall,facing=south]")
+    go = pos(59, 2, 15)
+    put(59, 2, 15, "lever[face=wall,facing=south]")
+    sign(59, 3, 15, "south", "", "Transmogrify")
+    pen = f"x={X0+48},y={G+1},z={Z0+20},dx=11,dy={MTOP-2},dz=6"
+    has = "execute if score %s morph matches %s "
+    chain = []
+    for r, (attr, by) in enumerate(MORPH):
+        y = 6 - r
+        chain += [f"execute if block {pos(49 + k, y, 15)} stone_button[powered=true] run scoreboard players set #s{r} morph {k}" for k in range(9)]
+        # what the row shows: its choice while its lever is on, nothing while off; drawn again when that changes
+        chain += [f"scoreboard players set #v{r} morph -1",
+                  f"execute if block {pos(48, y, 15)} lever[powered=true] run scoreboard players operation #v{r} morph = #s{r} morph",
+                  f"execute store success score #c{r} morph unless score #v{r} morph = #o{r} morph",
+                  has % (f"#c{r}", 1) + f"run fill {pos(49, y, 14)} {pos(52, y, 14)} purple_concrete",
+                  has % (f"#c{r}", 1) + f"run setblock {pos(53, y, 14)} yellow_concrete",
+                  has % (f"#c{r}", 1) + f"run fill {pos(54, y, 14)} {pos(57, y, 14)} green_concrete"]
+        chain += [has % (f"#c{r}", 1) + f"if score #v{r} morph matches {k} run setblock {pos(49 + k, y, 14)} " +
+                  ("pearlescent_froglight" if k < 4 else "verdant_froglight" if k > 4 else "ochre_froglight") for k in range(9)]
+        chain.append(f"scoreboard players operation #o{r} morph = #v{r} morph")
+    # Transmogrify: each row that is on changes everything in the pen, as a modifier, so that the middle is each mob's own
+    chain.append(f"execute store success score #go morph if block {go} lever[powered=true]")
+    for r, (attr, by) in enumerate(MORPH):
+        act = has % ("#go", 1) + f"if score #v{r} morph matches %s as @e[{pen}] run attribute @s minecraft:{attr} modifier "
+        chain.append(act % "0.." + f"remove m:{r}")
+        chain += [act % k + f"add m:{r} {f - 1:g} add_multiplied_total" for k, f in enumerate(by) if f != 1]
+    chain += [has % ("#go", 1) + f"at @e[type=!item,{pen}] run particle poof ~ ~1 ~ 0.6 1 0.6 0.05 40",
+              has % ("#go", 1) + f"run playsound block.beacon.power_select block @a {go} 1 1.3",
+              has % ("#go", 1) + f"run setblock {go} lever[face=wall,facing=south]",
+              f"execute store success score #b morph if block {blever} lever[powered=true]",
+              f"execute unless score #b morph = #ob morph run playsound block.wooden_door.open block @a {pos(59, 3, 23)} 2 0.5",
+              f"execute unless score #b morph = #ob morph if score #b morph matches 1 run fill {barn} air",
+              f"execute unless score #b morph = #ob morph if score #b morph matches 0 run fill {barn} spruce_planks",
+              "scoreboard players operation #ob morph = #b morph"]
+    c.append("scoreboard objectives add morph dummy")
+    c.extend(f"scoreboard players set #s{r} morph 4" for r in range(6))
+    c.extend(f"scoreboard players set #o{r} morph -2" for r in range(6))
+    c.append("scoreboard players set #ob morph 0")
+    rows = -(-len(chain) // 12)
+    assert rows <= 21, "the Upsizer's command blocks would come up through the floor"
+    fill(47, -24, 13, 60, -1, 15, "stone")
+    mall.rack(chain, (48, -22, 14), "east", "up", 12, power=True)
+    c.append("gamerule command_block_output false")
+
+
+PARTS = [site, shell, color, garden, workshop, petstore, bouncy, firing_range, upsizer]
 
 if __name__ == "__main__":
     kit.build(PARTS, c, timeout=1200, load=["%d %d %d %d" % SITE])  # the site is kept loaded while building, so it works from anywhere

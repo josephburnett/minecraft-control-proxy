@@ -78,7 +78,7 @@ the lift (17 blocks) at z 343, the door closer at z 345.
 
 ### East Shore Mall (`mall.py`)
 Outer wall x 794..854, z 281..341, floor y 71, on ground levelled over 784 275 .. 858 345 (kept
-loaded while building). Parts: site, shell, color, garden, workshop, petstore, bouncy, firing_range. Tags `workshop`,
+loaded while building). Parts: site, shell, color, garden, workshop, petstore, bouncy, firing_range, upsizer. Tags `workshop`,
 `workshop_show` (item frames), `petstore` (animals, fish, the shopkeeper), `petstore_label`.
 Racks, two under the floor at y 69, rows running south from z 284, each command run only while the
 shop's Restock lever is on: the Workshop's from x 797 (20 to a row), the Pet Store's from x 830
@@ -99,6 +99,16 @@ back. Rack from 830 69 331, 12 to a row, running all the time: the lever's keepe
 (a button on it throws primed TNT down the fourth lane), Boom arrows (tipped arrows with
 `custom_data={boom:1b}`, which explode where they land, in this room only), then the reset.
 Objective `range` (`#fired`); tag `range` (frames, dummies). Stock is `ARMS`.
+The Upsizer is the east side's north shop (room x 842..853, z 295..307), its roof raised to y 84.
+The north half has a wall of buttons at z 295: six rows (`MORPH`, top row first: size, speed,
+jump, step, gravity, safe fall), each a lever and nine buttons from smallest to biggest. A row
+whose lever is on lights its chosen button. The Transmogrify lever (853 73 296) gives everything
+in the pen, players too (x 842..853, z 301..307), an attribute modifier `m:<row>` for each row
+that is on; the middle button takes it away. The Barn door lever opens the back wall (854,
+z 301..307, y 72..79). Rack: a wall of command blocks under the button wall from 842 49 295, 12
+to a row, rows going up, running all the time. Objective `morph` (`#s`, `#v`, `#o`, `#c` and a
+row number; `#go`, `#b`, `#ob`). A full rebuild of the mall cuts this roof off too, and puts
+back the banner in front of the barn door; `upsizer` mends both.
 
 ### West Shore Arena (`stadium.py`)
 Centre 363 456, walking level y 71, main gate and booth to the east; the iron cage over it has
