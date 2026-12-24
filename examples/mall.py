@@ -3,7 +3,7 @@
 
     make script NAME=mall                 build it (again)
     make script NAME=mall ARGS=--dry      count the commands without running them
-    make script NAME=mall ARGS=workshop   rebuild only that part (parts: site, shell, color, garden, workshop, petstore, bouncy)
+    make script NAME=mall ARGS=workshop   rebuild only that part (parts: site, shell, color, garden, workshop, petstore, bouncy, firing_range)
 
 The hotel's street turns north around the back of the station, and the mall stands on the
 far side of it, on ground levelled to the street. Inside the outer ring of shops a glass-
@@ -468,7 +468,119 @@ def bouncy():
     c.append(f"kill @e[type=item,{here}]")
 
 
-PARTS = [site, shell, color, garden, workshop, petstore, bouncy]
+def ench(**levels):
+    return "[enchantments={" + ",".join(f'"minecraft:{k}":{v}' for k, v in levels.items()) + "}]"
+
+
+def tipped(name, effect=None, color=0, more=""):
+    """A tipped arrow: of a potion, or with an effect and a name of its own."""
+    if effect is None:
+        return f'tipped_arrow[potion_contents={{potion:"minecraft:{name}"}}]'
+    return f'tipped_arrow[potion_contents={{custom_color:{color},custom_effects:[{effect}]}},item_name="{name}"{more}]'
+
+
+BOOM = tipped("Boom arrow", '{id:"minecraft:glowing",duration:20}', 16724016, ",custom_data={boom:1b}")  # the range's machine makes it explode
+ROCKET = 'firework_rocket[fireworks={flight_duration:1,explosions:[{shape:"large_ball",colors:[I;16724016,16766720]}]}]'
+# The firing range's three chests: (the sample framed above it, its stock as (item, count, stacks)).
+ARMS = [
+    ("bow", [("bow", 1, 3), ("bow" + ench(power=5), 1, 1), ("bow" + ench(flame=1, punch=2), 1, 1), ("bow" + ench(infinity=1), 1, 1), ("crossbow", 1, 3),
+             ("crossbow" + ench(multishot=1), 1, 1), ("crossbow" + ench(piercing=4), 1, 1), ("crossbow" + ench(quick_charge=3), 1, 2),
+             ("trident" + ench(loyalty=3), 1, 2), ("shield", 1, 2)]),
+    ("spectral_arrow", [("arrow", 64, 8), ("spectral_arrow", 64, 2), (tipped("poison"), 64, 1), (tipped("slowness"), 64, 1), (tipped("harming"), 64, 1),
+                        (tipped("Floaty arrow", '{id:"minecraft:levitation",duration:100,amplifier:2}', 13434879), 64, 1),
+                        (tipped("Wither arrow", '{id:"minecraft:wither",duration:200,amplifier:1}', 3355443), 64, 1), (BOOM, 64, 3)]),
+    ("tnt", [(ROCKET, 64, 4), ("wind_charge", 64, 2), ("tnt", 64, 2), ("flint_and_steel", 1, 2), ("fire_charge", 64, 1), ("snowball", 16, 3), ("egg", 16, 2),
+             ('splash_potion[potion_contents={potion:"minecraft:harming"}]', 1, 4)]),
+]
+
+
+def firing_range():
+    """The south-east shop: u 34..59, v 48..59. Barrier lines its walls and ceiling and is its floor, so only what
+    stands in the room can be destroyed; a copy of the room, kept under it, is what the Reset lever puts back."""
+    u1, v1, u2, v2 = 35, 49, 58, 58  # the room inside the lining
+    room = f"x={X0+u1},y={G+1},z={Z0+v1},dx={u2-u1},dy=3,dz={v2-v1}"
+    # no windows: the shop front, and the high windows of the outer walls
+    fill(34, 1, RING + 34, 46, 4, RING + 34, WALL)
+    fill(39, 1, RING + 34, 41, 3, RING + 34, "air")
+    fill(35, 4, N, 57, 5, N, WALL)
+    fill(N, 4, 48, N, 5, 57, WALL)
+    sign(40, 4, RING + 33, "north", "Firing", "Range")
+    # the lining, the floor one lower with the barrier over it, and light that cannot be broken
+    c.append(f"kill @e[tag=range,x={X0+33},y={G-1},z={Z0+47},dx=27,dy=7,dz=13]")
+    fill(34, 1, 48, 59, 5, 59, "barrier")
+    fill(u1, 1, v1, u2, 4, v2, "air")
+    fill(39, 1, 48, 41, 3, 48, "air")
+    fill(34, 0, 48, 59, 0, 59, "barrier")
+    fill(34, -1, 48, 59, -1, 59, "gray_concrete")
+    fill(46, -1, v1, 46, -1, v2, "yellow_concrete")  # the firing line
+    for u in (49, 52, 55, 58):
+        fill(u, -1, v1, u, -1, v2, "white_concrete")
+    for u in range(36, u2, 4):
+        for v in (50, 54, 57):
+            put(u, 4, v, "light[level=15]")
+    # the way in: a wall to walk round, with barrier behind it, so that a blast in the range does not reach the arcade
+    fill(38, 1, 50, 42, 4, 50, "gray_concrete")
+    fill(38, 1, 51, 42, 4, 51, "barrier")
+    # the weapons wall, on the right as you come in: three chests, with frames over them and more frames beside
+    for k, (sample, items) in enumerate(ARMS):
+        v = 53 + k
+        put(u1, 1, v, "chest[facing=east,type=single]")
+        slots = [(item, count) for item, count, stacks in items for _ in range(stacks)]
+        c.extend(f"item replace block {pos(u1, 1, v)} container.{n} with {item} {count}" for n, (item, count) in enumerate(slots))
+    shown = {49: "crossbow", 50: "trident", 51: "shield", 53: "bow", 54: "spectral_arrow", 55: "tnt", 56: "firework_rocket", 57: "wind_charge", 58: "target"}
+    for v, item in shown.items():
+        c.append("summon item_frame %s {Facing:5b,Fixed:1b,Invulnerable:1b,Tags:[range],Item:{id:%s}}" % (pos(u1, 3, v), item))
+    # the firing line: a counter in three lanes, and the cannon in the fourth, furthest from the door
+    for v in (51, 54):
+        fill(43, 1, v, 45, 3, v, "gray_concrete")
+    for v in (49, 50, 52, 53, 55, 56):
+        put(45, 1, v, "spruce_slab")
+    fill(43, 1, 57, 44, 1, 57, "spruce_planks")
+    put(43, 2, 57, "black_concrete")
+    put(44, 2, 57, "dispenser[facing=east]")
+    button = pos(43, 3, 57)
+    put(43, 3, 57, "stone_button[face=floor,facing=east]")
+    # downrange: targets with a lamp that lights when they are hit, nearer and further; things to blow up; a backstop
+    fill(u2, 1, v1, u2, 4, v2, "hay_block")
+    for v in (50, 53, 56):
+        put(u2, 2, v, "target")
+    for u, v in ((49, 49), (52, 53), (55, 55), (51, 56), (56, 50)):
+        put(u, 1, v, "spruce_fence")
+        put(u, 2, v, "target")
+        put(u, 3, v, "redstone_lamp")
+    fill(48, 4, 52, 48, 4, 52, "iron_chain")
+    put(48, 3, 52, "target")
+    fill(53, 1, 57, 56, 2, 58, "oak_planks")  # a hut for the cannon
+    fill(54, 1, 57, 55, 1, 58, "tnt")
+    fill(53, 3, 57, 56, 3, 58, "oak_slab")
+    dummies = ["summon armor_stand %s {Tags:[range],Rotation:[90f,0f],equipment:{head:{id:carved_pumpkin},chest:{id:leather_chestplate}}}"
+               % mall.centre(u, 1, v) for u, v in ((50, 52), (54, 50), (57, 54))]
+    # the Reset lever, straight across from the door, and the copy it puts back (its chests are full)
+    lever, lever_block = pos(40, 2, 58), "lever[face=wall,facing=north]"
+    put(40, 2, 58, lever_block)
+    sign(40, 3, 58, "north", "", "Reset")
+    copy = f"clone {pos(u1, -8, v1)} {pos(u2, -5, v2)} {pos(u1, 1, v1)}"
+    c.append(f"kill @e[type=item,{room}]")
+    c.append(f"clone {pos(u1, 1, v1)} {pos(u2, 4, v2)} {pos(u1, -8, v1)}")
+    c.extend(dummies)
+    gone = f"@e[type=!player,type=!item_frame,{room}]"
+    # the copy comes last: it holds the lever, switched off, and so ends the reset
+    reset = [f"execute as {gone} at @s run tp @s ~ -300 ~", "kill @e[type=!player,y=-400,dy=150]"] + dummies + \
+            [f"playsound block.anvil.use block @a {lever} 1 1.4", copy]
+    always = [f"execute unless block {lever} lever run setblock {lever} {lever_block}",  # the lever cannot be lost
+              f"execute if block {button} stone_button[powered=true] if score #fired range matches 0 run summon tnt {mall.centre(45, 2, 57)} {{fuse:30,Motion:[1.0,0.28,0.0]}}",
+              f"execute store success score #fired range if block {button} stone_button[powered=true]",
+              # a Boom arrow that has landed, in here, explodes
+              f"execute at @e[type=arrow,{room},nbt={{inGround:1b,item:{{components:{{\"minecraft:custom_data\":{{boom:1b}}}}}}}}] run summon tnt ~ ~ ~",
+              f"kill @e[type=arrow,{room},nbt={{inGround:1b,item:{{components:{{\"minecraft:custom_data\":{{boom:1b}}}}}}}}]"]
+    chain = always + [f"execute if block {lever} lever[powered=true] run " + q for q in reset]
+    c.extend(["scoreboard objectives add range dummy", "scoreboard players set #fired range 0"])
+    fill(36, -3, 50, 47, -2, 51, "stone")
+    mall.rack(chain, (36, -2, 50), "east", "south", 12, power=True)
+    c.append("gamerule command_block_output false")
+
+
+PARTS = [site, shell, color, garden, workshop, petstore, bouncy, firing_range]
 
 if __name__ == "__main__":
     kit.build(PARTS, c, timeout=1200, load=["%d %d %d %d" % SITE])  # the site is kept loaded while building, so it works from anywhere

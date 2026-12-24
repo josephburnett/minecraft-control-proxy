@@ -59,7 +59,9 @@ a rack holds 36. **Forceloaded for good: 588 290 598 297** (the racks).
 ### Railway (`railway.py`)
 Elevated stations, floor 6 above the ground block: Home (613 311, ground y 63), East Shore
 (770 311, 71), West Shore (462 452, 69), Badlands (190 -297, 70). Lines: Home E to East Shore W,
-Home S to West Shore E, Home N to Badlands E (a high line, track bed at y 87). Each used face has
+Home S to West Shore E, Home N to Badlands E (a high line, track bed at y 87). Every pillar of a
+high line has a button on its top, between the tracks, that takes whoever presses it to the nearest
+station (a command block in the pillar, two under the button). Each used face has
 four command blocks under the floor between its tracks, from four blocks out toward the centre,
 which hand out and collect carts (`Invulnerable` minecarts).
 Kept loaded while building: each station and line arm, 16 blocks around; afterwards the Control
@@ -76,7 +78,7 @@ the lift (17 blocks) at z 343, the door closer at z 345.
 
 ### East Shore Mall (`mall.py`)
 Outer wall x 794..854, z 281..341, floor y 71, on ground levelled over 784 275 .. 858 345 (kept
-loaded while building). Parts: site, shell, color, garden, workshop, petstore, bouncy. Tags `workshop`,
+loaded while building). Parts: site, shell, color, garden, workshop, petstore, bouncy, firing_range. Tags `workshop`,
 `workshop_show` (item frames), `petstore` (animals, fish, the shopkeeper), `petstore_label`.
 Racks, two under the floor at y 69, rows running south from z 284, each command run only while the
 shop's Restock lever is on: the Workshop's from x 797 (20 to a row), the Pet Store's from x 830
@@ -89,6 +91,14 @@ slime wall (a wind charge at their feet), and gives a random spawn egg (`EGGS`) 
 the bell at the top, once a climb. The climb is `CLIMB`. Objectives `bounce` (`#egg`), `bump`
 (a wait between throws), `rung` (the game's own count of bells rung); tags `bwin`, `bwon`.
 A full rebuild of the mall cuts the tower off at the roof and `bouncy` puts it back.
+The firing range is the south-east corner shop (room x 829..852, z 330..339 inside a lining of
+barrier on the walls, under the ceiling and as the floor at y 71; the floor seen is y 70). What
+stands in the room can be destroyed; its copy, chests full, is at y 63..66 under it, and the
+Reset lever (834 73 339, kept in place by the rack) removes what lies about and puts the copy
+back. Rack from 830 69 331, 12 to a row, running all the time: the lever's keeper, the cannon
+(a button on it throws primed TNT down the fourth lane), Boom arrows (tipped arrows with
+`custom_data={boom:1b}`, which explode where they land, in this room only), then the reset.
+Objective `range` (`#fired`); tag `range` (frames, dummies). Stock is `ARMS`.
 
 ### West Shore Arena (`stadium.py`)
 Centre 363 456, walking level y 71, main gate and booth to the east; the iron cage over it has

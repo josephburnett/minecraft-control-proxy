@@ -220,6 +220,14 @@ def runs(ts, key):
     return out
 
 
+def rescue(x, y, z):
+    """A button on a high line's pillar top (the block at x, y, z) that takes whoever presses it to the nearest
+    station. The command block is in the pillar, under the block the button powers."""
+    cx, cz, g = min(STATIONS.values(), key=lambda s: (s[0] - x) ** 2 + (s[1] - z) ** 2)
+    return [f"setblock {x} {y - 1} {z} command_block{{Command:'tp @p[distance=..6] {cx + 3}.5 {g + RISE + 1} {cz + 3}.5'}}",
+            f"setblock {x} {y + 1} {z} stone_button[face=floor]"]
+
+
 def arm(f, first, last, start, steps, high=None):
     """A straight double track in frame f from t=first to t=last.
 
@@ -275,6 +283,7 @@ def arm(f, first, last, start, steps, high=None):
             ]
             if kind[t] == "flat":
                 c += [f.set(t, s, y, "deepslate_bricks") for s in (-1, 1)]
+            c += rescue(*f.at(t, 0, y))
         if not slim(t) and kind[t] == "flat" and t % 8 == 4:
             c += [
                 f.fill(t, -2, 25, t, -2, y - 1, "stone_bricks " + SOFT),
@@ -307,6 +316,7 @@ def corner(cx, cz, fa, fb, y, slim=False):
     if slim:
         c += [fill(-1, -1, y, 1, 1, y, "deepslate_bricks"), fill(0, 0, 25, 0, 0, y - 1, "deepslate_bricks " + SOFT)]
         c += ["setblock %s deepslate_brick_slab[type=top]" % at(i, j, y) for i, j in ((2, 1), (2, -1), (1, 2), (-1, 2))]
+        c += rescue(cx, y, cz)
     else:
         c += [
             fill(-2, -2, y, 2, 2, y, "stone_bricks"),
