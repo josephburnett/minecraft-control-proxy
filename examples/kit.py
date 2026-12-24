@@ -181,7 +181,8 @@ def run(c, timeout=700, load=(), restore=()):
     for i in range(0, len(c), 40):
         for x in send(c[i:i + 40], timeout_ms=timeout)["results"]:
             out = str(x.get("output"))
-            if not x["success"] and not any(ok in out for ok in HARMLESS):
+            unmet = x["command"].startswith("execute ") and not x.get("output")  # its condition was false: nothing to do
+            if not x["success"] and not unmet and not any(ok in out for ok in HARMLESS):
                 bad += 1
                 print("FAILED", x["command"][:100], out[:120])
     if load and "--keep-loaded" not in sys.argv:

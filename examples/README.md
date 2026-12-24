@@ -157,17 +157,31 @@ if __name__ == "__main__":
 - Take an objective and entity tags of your own, not in the list above, and add the build here.
 - Run `make check-scripts` before building for real.
 
-### Dungeon (`dungeon.py`) — not in the world yet
+### Dungeon (`dungeon.py`) — hidden, under the hill west of the savanna village
 Five dark netherite mazes one under the other (each 52 x 52 blocks, 17 cells a side, two-wide
-corridors with loops), sealed in barrier all round and between. Each has a middle room with a
-surprise (five doors, a trapped treasure, a glass maze, an ambush, four levers) and a pit that
-sends you to a corner of the level below; the last pit sends you to `EXIT`. A level somebody has
-been in is put back from its copy (kept 30 blocks below it) as soon as nobody is in it. Site:
-`X, Y, Z` is the north-west corner of the first level's floor, still the test server's
-1000 60 1000; the whole reaches from Y + 5 down to Y - 59. Parts: `shell`, `levels`, `machine`.
-Objective `maze` (`#d0`..`#d4` a level in use, the rooms' flags `#a*`, `#t1`, `#t3`, `#l*`); tag
-`maze_mob` (the ambush). Rack: one layer under the copies, Y - 57. Mazes come from `SEEDS`.
-`PLAYERS` can be pointed at stand-in entities to test it without players.
+corridors with loops), sealed in barrier all round and between, with rock over the case wherever
+a cave or water touches it. Each has a middle room with a surprise (five doors, a trapped
+treasure, a glass maze, an ambush, four levers) and a pit that sends you to a corner of the level
+below. Nothing but the pits joins the parts. A level somebody has been in is put back from its
+copy (kept 30 blocks below it) as soon as nobody is in it. Site: `X, Y, Z` = 493 36 361 is the
+north-west corner of the first level's floor; the whole reaches from Y + 5 (below the sea bed)
+down to Y - 59.
+
+- The way in (`path`, `way_in`): a one-wide dirt path from the foot of West Shore station's
+  stairs north up the hill (`PATH`), then a one-wide ledge at y 83 round the hill's north-west
+  face (`LEDGE`, the blocks added; between them the way is the cliff's own outcrops) to an iron
+  door in the north cliff at 501 84 351, a stone button beside it and another inside overhead.
+  Behind it the passage turns twice to a chest of torches, a torch and the only sign, then the
+  pit to level 1 at 507 82 364. It is meant to be found, not shown: no other signs or lights.
+- The way out (`way_out`): the last pit sends you to `EXIT`, a room under the West Shore with a
+  pool in its floor; a flooded passage runs west from it and up through the sea bed at `SEA`.
+- `PATH` and `LEDGE` came from a search over the terrain, read from the region files of a
+  throwaway server made with the world's seed; to move them, do that again.
+
+Parts: `shell`, `levels`, `way_in`, `path`, `way_out`, `machine`. Objective `maze` (`#d0`..`#d4`
+a level in use, the rooms' flags `#a*`, `#t1`, `#t3`, `#l*`); tag `maze_mob` (the ambush). Rack:
+one layer under the copies, Y - 57. Mazes come from `SEEDS`. `PLAYERS` can be pointed at
+stand-in entities to test it without players.
 
 ## Things learned about commands
 

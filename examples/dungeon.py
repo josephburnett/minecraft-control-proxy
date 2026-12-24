@@ -3,12 +3,17 @@
 
     make script NAME=dungeon                build it (again)
     make script NAME=dungeon ARGS=--dry     count the commands without running them
-    make script NAME=dungeon ARGS=machine   one part only: shell, levels, machine
+    make script NAME=dungeon ARGS=machine   one part only: shell, levels, way_in, path, way_out, machine
+
+The way in is hidden: a dirt path leaves the foot of West Shore station's stairs, climbs the hill to the north and
+becomes a ledge one block wide round the hill's north-west face, to an iron door in the sheer north cliff (a stone
+button beside it). Inside, round two corners, are a chest of torches and a pit. The way out is a small room under the
+West Shore with a pool in its floor: a flooded passage leads from it up through the sea bed.
 
 Each level is a maze of two-wide corridors with loops in it, so following a wall does not
 solve it, around a middle room with a surprise of its own. Somewhere in or behind that room
 is a pit; whoever drops into it arrives in a corner of the level below. The pit under the
-fifth level leads out.
+fifth level leads to the room with the pool. Nothing but the pits joins the levels, the way in and the way out.
 
 A level that someone has been in is put back as it was the moment nobody is in it: torches
 gone, walls mended, doors shut, mobs and litter removed. So there is no going back up to a
@@ -20,7 +25,7 @@ To change a maze, change its seed in SEEDS; to change a room, change its functio
 import random
 import kit
 
-X, Y, Z = 1000, 60, 1000  # the north-west corner of the first level's floor
+X, Y, Z = 493, 36, 361  # the north-west corner of the first level's floor: under the hill west of the village, below the sea bed
 N = 17  # cells along a side; a cell is two blocks wide with a wall of one between
 W = 3 * N + 1  # so a level is this many blocks along a side, its outer walls included
 LEVELS, PITCH = 5, 6  # a level is a floor, three of air and a ceiling, with one layer of barrier above
@@ -30,7 +35,13 @@ SEEDS = [11, 22, 33, 44, 55]
 STARTS = [(0, 8), (16, 16), (0, 0), (16, 0), (0, 16)]  # the cell where you arrive on each level
 STORE = -(LEVELS * PITCH)  # each level's untouched copy is kept this far below it
 RACK = STORE - (LEVELS - 1) * PITCH - 3  # the command blocks' layer, under the copies
-EXIT = (X + W + 4, Y - (LEVELS - 1) * PITCH + 1, Z + W // 2)  # where the last pit lets you out
+EXIT = (446, 44, 430)  # where the last pit lets you out: the room under the West Shore
+SEA = (434, 47, 430)  # the sea bed where the flooded passage comes up, at its least x and z
+LEDGE_Y, DOOR = 83, (501, 351)  # the ledge's blocks are at this height; the door is in the cliff at this x and z, above it
+# The dirt path, from the station to the ledge: the ground blocks that become path. Found by a search over the terrain.
+PATH = [(458, 70, 464), (457, 70, 464), (456, 70, 464), (455, 69, 464), (454, 68, 464), (454, 69, 463), (454, 70, 462), (454, 70, 461), (454, 71, 460), (454, 70, 459), (454, 70, 458), (454, 70, 457), (454, 70, 456), (454, 70, 455), (454, 70, 454), (454, 70, 453), (454, 69, 452), (454, 69, 451), (454, 70, 450), (454, 70, 449), (454, 70, 448), (454, 70, 447), (454, 70, 446), (454, 70, 445), (454, 70, 444), (454, 71, 443), (454, 71, 442), (454, 72, 441), (454, 73, 440), (455, 74, 440), (455, 75, 439), (455, 76, 438), (455, 77, 437), (455, 77, 436), (455, 77, 435), (455, 78, 434), (455, 78, 433), (455, 78, 432), (455, 78, 431), (455, 78, 430), (455, 78, 429), (455, 78, 428), (455, 78, 427), (455, 78, 426), (455, 79, 425), (455, 79, 424), (455, 79, 423), (455, 79, 422), (455, 79, 421), (455, 79, 420), (455, 80, 419), (455, 81, 418), (455, 82, 417), (455, 82, 416), (455, 83, 415), (455, 84, 414), (455, 85, 413), (455, 85, 412), (455, 85, 411), (455, 86, 410), (455, 86, 409), (455, 86, 408), (455, 86, 407), (455, 86, 406), (455, 87, 405), (455, 87, 404), (455, 87, 403), (455, 87, 402), (455, 87, 401), (455, 87, 400), (455, 86, 399), (455, 85, 398), (455, 84, 397), (455, 83, 396)]
+# The ledge's blocks, with what the cliff beside each is made of. Between them the way is the cliff's own outcrops.
+LEDGE = [(455, 395, 'dirt'), (455, 394, 'dirt'), (456, 393, 'dirt'), (456, 392, 'dirt'), (457, 390, 'stone'), (457, 387, 'dirt'), (457, 386, 'dirt'), (458, 386, 'dirt'), (458, 385, 'dirt'), (473, 378, 'dirt'), (474, 377, 'stone'), (474, 376, 'dirt'), (475, 375, 'dirt'), (475, 374, 'dirt'), (476, 373, 'dirt'), (476, 372, 'dirt'), (476, 371, 'dirt'), (475, 371, 'dirt'), (475, 370, 'dirt'), (474, 369, 'dirt'), (474, 367, 'dirt'), (475, 365, 'dirt'), (477, 364, 'dirt'), (478, 363, 'dirt'), (479, 362, 'dirt'), (480, 362, 'dirt'), (481, 361, 'dirt'), (482, 360, 'stone'), (482, 359, 'stone'), (483, 359, 'dirt'), (483, 358, 'dirt'), (484, 358, 'dirt'), (485, 358, 'dirt'), (486, 358, 'dirt'), (487, 358, 'stone'), (488, 358, 'stone'), (489, 358, 'dirt'), (489, 357, 'dirt'), (490, 356, 'dirt'), (490, 355, 'dirt'), (491, 354, 'dirt'), (492, 354, 'dirt'), (493, 353, 'dirt'), (494, 353, 'dirt'), (494, 352, 'dirt'), (495, 351, 'dirt'), (496, 350, 'dirt'), (497, 350, 'dirt'), (498, 350, 'dirt'), (499, 350, 'stone'), (500, 350, 'dirt'), (501, 350, 'dirt')]
 PLAYERS = "@a"  # who the machine watches; a test without players watches stand-ins instead
 
 site = kit.Site(X, Y, Z)
@@ -268,6 +279,12 @@ def shell():
         site.fill(x1, lo, z1, x2, hi, z2, "barrier")
     for y in [hi, lo] + [-PITCH * i - 1 for i in range(LEVELS)]:
         site.fill(-1, y, -1, W, y, W, "barrier")
+    # where a cave or water touches the case, rock covers it, so that nothing shows through
+    faces = [(-2, y1, -2, -2, y2, W + 1) for y1, y2 in ((lo, -Y - 1), (-Y, hi))] + [(W + 1, y1, -2, W + 1, y2, W + 1) for y1, y2 in ((lo, -Y - 1), (-Y, hi))]
+    faces += [(-1, y1, z, W, y2, z) for z in (-2, W + 1) for y1, y2 in ((lo, -Y - 1), (-Y, hi))] + [(-1, y, -1, W, y, W) for y in (lo - 1, hi + 1)]
+    for x1, y1, z1, x2, y2, z2 in faces:
+        for hole in ("#minecraft:air", "water", "lava"):
+            site.fill(x1, y1, z1, x2, y2, z2, f"{'deepslate' if Y + y2 < 0 else 'stone'} replace {hole}")
 
 
 def levels():
@@ -281,10 +298,49 @@ def levels():
             lv.fill(R0, 1, R0, R1, 1, R1, "air replace light")
         c.append(f"kill @e[type=item,{box(lv, 0, 0, 0, W - 1, 4, W - 1)}]")
         c.append(f"clone {lv.pos(0, 0, 0)} {lv.pos(W - 1, 4, W - 1)} {lv.pos(0, STORE, 0)}")  # its untouched copy
-    # the way in: a doorway through the first level's west wall and the case, at its first cell
-    a, b = STARTS[0]
-    site.fill(-1, 1, 1 + 3 * b, 0, 3, 2 + 3 * b, "air")
-    c.append(f"clone {site.pos(0, 0, 0)} {site.pos(W - 1, 4, W - 1)} {site.pos(0, STORE, 0)}")
+
+
+def tp_pit(x, y, z, x2, z2, to, name):
+    """The commands that send on whoever stands in a pit whose bottom air is these blocks."""
+    inside = who(f"x={x},y={y},z={z},dx={x2-x},dy=0.7,dz={z2-z}")
+    return [f'title {inside} title "{name}"', f"execute as {inside} at @s run playsound block.portal.travel master @s ~ ~ ~ 0.3 1.5", f"tp {inside} {to}"]
+
+
+def way_in():
+    """The ledge round the hill, the iron door in the north cliff, and behind it the torches and the first pit."""
+    L, (x, z) = LEDGE_Y, DOOR
+    c.extend(f"execute if block {lx} {L} {lz} #minecraft:replaceable run setblock {lx} {L} {lz} {block}" for lx, lz, block in LEDGE)
+    # the passage: south from the door, east, south again; the torch is round both corners, so no light reaches the door
+    for x1, z1, x2, z2 in ((x, z + 1, x, z + 6), (x + 1, z + 6, x + 6, z + 6), (x + 6, z + 7, x + 6, z + 14), (x + 7, z + 9, x + 7, z + 10)):
+        c.extend(kit.fills(x1, L + 1, z1, x2, L + 2, z2, "air"))
+    c.extend(kit.fills(x, L + 1, z + 1, x, L + 1, z + 3, "light[level=1]"))  # the stretch the torch does not reach: nothing spawns in it
+    c.extend(kit.fills(x + 6, L - 1, z + 13, x + 6, L, z + 14, "air"))  # the pit
+    c.extend([f"setblock {x} {L + 1} {z} iron_door[facing=south,half=lower]", f"setblock {x} {L + 2} {z} iron_door[facing=south,half=upper]",
+          f"setblock {x + 1} {L + 2} {z - 1} stone_button[face=wall,facing=north]",  # outside, on the cliff beside the door
+          f"setblock {x} {L + 2} {z + 1} stone_button[face=ceiling,facing=north]",  # inside, overhead
+          f"setblock {x + 7} {L + 1} {z + 9} chest[facing=west]", f"setblock {x + 7} {L + 1} {z + 10} torch",
+          f"setblock {x + 7} {L + 2} {z + 9} " + kit.sign("west", "You will", "need these", glow=False)])
+    c.extend(f"item replace block {x + 7} {L + 1} {z + 9} container.{n} with torch 64" for n in range(27))
+
+
+def path():
+    """The dirt path from the station to the ledge. A block becomes path only if it is the ground's surface, at the
+    height the search found or one off it, so that ground someone has levelled since is followed and nothing built is touched."""
+    for x, y, z in PATH:
+        for h in (y - 1, y, y + 1):
+            c.append(f"execute unless block {x} {h} {z} #minecraft:replaceable if block {x} {h + 1} {z} #minecraft:replaceable run setblock {x} {h} {z} dirt_path")
+        c.append(f"fill {x} {y} {z} {x} {y + 2} {z} air replace #minecraft:replaceable")
+
+
+def way_out():
+    """The room under the West Shore where the last pit lets you out, and the flooded passage from its pool to the sea bed."""
+    x, y, z = EXIT
+    sx, sy, sz = SEA
+    for q in (f"fill {x - 5} {y - 1} {z - 2} {x + 2} {y + 3} {z + 3} stone", f"fill {x - 4} {y} {z - 1} {x + 1} {y + 2} {z + 2} air",
+              f"setblock {x + 1} {y + 2} {z} lantern[hanging=true]",
+              f"fill {sx - 1} {y - 4} {z - 1} {x - 2} {y - 1} {z + 2} stone", f"fill {sx - 1} {y - 4} {sz - 1} {sx + 2} {sy} {sz + 2} stone replace #minecraft:replaceable",
+              f"fill {sx} {y - 3} {z} {x - 3} {y - 2} {z + 1} water", f"fill {x - 4} {y - 3} {z} {x - 3} {y - 1} {z + 1} water", f"fill {sx} {y - 3} {sz} {sx + 1} {sy} {sz + 1} water"):
+        c.append(q)
 
 
 def machine():
@@ -293,7 +349,8 @@ def machine():
         saved = len(c)
         levels()
         del c[saved:]
-    chain = []
+    L, (x, z) = LEDGE_Y, DOOR
+    chain = tp_pit(x + 6, L - 1, z + 13, x + 6, z + 14, arrive(0), "Level 1")
     for i, (room, flags) in enumerate(BUILT):
         lv = level(i)
         space = box(lv, 0, 0, 0, W - 1, 4, W - 1)
@@ -312,7 +369,7 @@ def machine():
     c.append("gamerule command_block_output false")
 
 
-PARTS = [shell, levels, machine]
+PARTS = [shell, levels, way_in, path, way_out, machine]
 
 if __name__ == "__main__":
-    kit.build(PARTS, c, timeout=1500, load=[f"{X-2} {Z-2} {X+W+8} {Z+W+1}"])
+    kit.build(PARTS, c, timeout=1500, load=["430 349 548 465"])
