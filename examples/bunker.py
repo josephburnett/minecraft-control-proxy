@@ -3,7 +3,7 @@
 
     make script NAME=bunker              build it (again)
     make script NAME=bunker ARGS=--dry   count the commands without running them
-    make script NAME=bunker ARGS=pad     rebuild only that part (parts: bunker, pad, volcano, floor, machine)
+    make script NAME=bunker ARGS=pad     rebuild only that part (parts: bunker, pad, volcano, breach, floor, machine)
 
 The bunker is a pit one block deep that you step down into from the south, with a roofed
 front and a window looking north over the plain, away from the station. On its console is
@@ -18,7 +18,9 @@ The first setup is a rocket on the pad, forty blocks north. It is made of displa
 so it flies smoothly and breaks nothing: a countdown, liftoff, and an explosion high up.
 The second is the volcano, east of the pad. The third is the orbital cannon: every pull of FIRE
 rains TNT on all the ground beyond the bunker, as often as you like. The ground is copied when
-the cannon is armed and put back when its lever is switched off.
+the cannon is armed and put back when its lever is switched off. The fourth is the Kaiju: a crater
+ringed with fangs, west of the pad. FIRE brings a random hostile mob up out of it, sixteen times
+its size and strength and twice as fast; up to three at once. Its lever off takes them away.
 To add a setup: give it a slot in SETUPS and its commands in machine().
 """
 import math
@@ -28,7 +30,7 @@ import kit
 
 X, Z, G = 184, -438, 70  # the middle of the bunker, and the ground block there (you stand on it at G + 1)
 PAD = (184, 72, -482)  # the launch pad's centre block (its top)
-SETUPS = {0: "Rocket", 1: "Volcano", 2: "Orbital cannon"}  # slot (0-4, west to east on the control room's wall) -> name; the number armed is slot + 1
+SETUPS = {0: "Rocket", 1: "Volcano", 2: "Orbital cannon", 3: "Kaiju"}  # slot (0-4, west to east on the control room's wall) -> name; the number armed is slot + 1
 DARK, FLOOR = "deepslate_tiles", "polished_andesite"
 site = kit.Site(X, G, Z)  # the bunker and its control room are measured from its middle; the pad and volcano are in world coordinates
 c, fill, put, pos, sign = site.c, site.fill, site.put, site.pos, site.sign
@@ -259,6 +261,70 @@ def copy(to, back):
 # The orbital cannon's ground: everything beyond the bunker, the pad and the volcano included. While the cannon is armed
 # a copy of it is kept LOW blocks down; disarming puts the copy back. Barrier under it (the part `floor`) is as deep
 # as bombing can dig, so the copy holds all that can be lost.
+BREACH = (146, 70, -486)  # the Kaiju's crater: its middle, and its floor (the block you stand on)
+# What can come out of it: the mob, and what it is summoned with. None that needs more room than the fangs leave.
+KAIJU = [("zombie", ""), ("husk", ""), ("skeleton", ",equipment:{mainhand:{id:bow}}"), ("stray", ",equipment:{mainhand:{id:bow}}"),
+         ("spider", ""), ("witch", ""), ("vindicator", ",equipment:{mainhand:{id:iron_axe}}"), ("wither_skeleton", ",equipment:{mainhand:{id:stone_sword}}"),
+         ("zoglin", ""), ("piglin_brute", ",IsImmuneToZombification:1b,equipment:{mainhand:{id:golden_axe}}"), ("warden", ""), ("blaze", ""),
+         ("enderman", ""), ("bogged", ",equipment:{mainhand:{id:bow}}"), ("breeze", "")]
+FANGS = [a for a in range(0, 360, 24) if not 25 < a < 105]  # where the fangs stand, in degrees from east through south: none towards the bunker
+
+
+def breach():
+    """The Kaiju's crater: a round floor cut into the hill, sculk and magma about a glowing middle, in a ring of fangs."""
+    bx, by, bz = BREACH
+    rnd = random.Random(11)
+    R = 24
+    c.append(f"kill @e[tag=kaiju]")
+    for dz in range(-R, R + 1):
+        w = int(math.sqrt(R * R - dz * dz))
+        c.append(f"fill {bx-w} {by+1} {bz+dz} {bx+w} {by+45} {bz+dz} air")
+        c.append(f"fill {bx-w} {by-4} {bz+dz} {bx+w} {by-1} {bz+dz} basalt")
+        x = -w
+        while x <= w:  # the floor: dark rock in short runs, sculk nearer the middle
+            n = min(rnd.randint(1, 4), w - x + 1)
+            d = math.hypot(x + n / 2, dz)
+            rock = "sculk" if d < 10 + rnd.random() * 3 else rnd.choice(ROCK)
+            c.append(f"fill {bx+x} {by} {bz+dz} {bx+x+n-1} {by} {bz+dz} {rock}")
+            x += n
+    blocks = {}
+    for k in range(9):  # cracks of magma, from the sculk out to the fangs
+        a = math.radians(k * 40 + 12)
+        for r in range(8, R - 1):
+            a += rnd.uniform(-0.05, 0.05)
+            blocks[(round(r * math.cos(a)), 0, round(r * math.sin(a)))] = "magma_block"
+    for dx in range(-5, 6):  # the middle: where it comes up
+        for dz in range(-5, 6):
+            d = math.hypot(dx, dz)
+            if d <= 5.3:
+                blocks[(dx, 0, dz)] = "magma_block" if d < 2.5 else "crying_obsidian" if d < 4.3 else "obsidian"
+    for a in range(20, 360, 40):
+        blocks[(round(7.5 * math.cos(math.radians(a))), 0, round(7.5 * math.sin(math.radians(a))))] = "sculk_catalyst"
+    for deg in FANGS:  # each fang: discs of rock, thinner and further in as they go up
+        a = math.radians(deg)
+        high = rnd.randint(17, 24)
+        for h in range(high + 1):
+            t = h / high
+            r = 21 - 6.5 * t * t
+            cx, cz, rr = r * math.cos(a), r * math.sin(a), 2.7 * (1 - t) ** 0.8 + 0.45
+            rock = None if t < 0.4 else "obsidian" if t < 0.8 else "crying_obsidian"
+            for dx in range(int(cx - rr) - 1, int(cx + rr) + 2):
+                for dz in range(int(cz - rr) - 1, int(cz + rr) + 2):
+                    if math.hypot(dx - cx, dz - cz) <= rr:
+                        blocks[(dx, h + 1, dz)] = rock or rnd.choice(("blackstone", "blackstone", "basalt", "obsidian"))
+    for k in range(6):  # soul fire between the cracks
+        a = math.radians(k * 60 + 35)
+        dx, dz = round(14 * math.cos(a)), round(14 * math.sin(a))
+        blocks[(dx, 0, dz)], blocks[(dx, 1, dz)] = "soul_soil", "soul_fire"
+    for (dx, dy, dz), block in sorted(blocks.items(), key=lambda q: (q[0][1], q[0][2], q[0][0])):  # in runs along x
+        if blocks.get((dx - 1, dy, dz)) == block:
+            continue
+        n = 1
+        while blocks.get((dx + n, dy, dz)) == block:
+            n += 1
+        c.append(f"fill {bx+dx} {by+dy} {bz+dz} {bx+dx+n-1} {by+dy} {bz+dz} {block}")
+
+
 ZONE = (124, 51, -576, 246, 110, -456)
 LOW = -78
 ZSEL = f"x={ZONE[0]},y={ZONE[1]},z={ZONE[2]},dx={ZONE[3]-ZONE[0]},dy=160,dz={ZONE[5]-ZONE[2]}"
@@ -307,7 +373,8 @@ def machine():
              "scoreboard players operation #busy range += #snap range", "scoreboard players operation #busy range += #rest range",
              # bombs waiting or falling keep it busy too
              "execute store success score #tnt range if entity @e[type=tnt,distance=..250]",
-             "scoreboard players operation #busy range += #orb range", "scoreboard players operation #busy range += #tnt range"]
+             "scoreboard players operation #busy range += #orb range", "scoreboard players operation #busy range += #tnt range",
+             "scoreboard players operation #busy range += #kai range"]
     for slot in SETUPS:  # a setup lever on, with nothing armed and nothing going on: set it up; any other lever goes off
         chain.append(f"execute if block {s[slot]} lever[powered=true] if score #armed range matches 0 {idle}run scoreboard players set #setup range {slot + 1}")
     for slot in range(5):
@@ -448,8 +515,48 @@ def machine():
               f"execute if score #rest range matches {last} run scoreboard players set #armed range 0",
               "execute if score #rest range matches 1.. run scoreboard players add #rest range 1",
               f"execute if score #rest range matches {last + 1}.. run scoreboard players set #rest range 0"]
+    # the Kaiju: FIRE, a rumble in the crater, and three seconds later something comes up out of it
+    bx, by, bz = BREACH
+    mid, kai = kit.centre(bx, by + 1, bz), "execute if score #kai range matches "
+    roar = f"execute positioned {bx} {by} {bz} as @a[distance=..200] at @s run playsound "
+    new = "execute as @e[tag=newk] run attribute @s "
+    chain += ["execute store result score #kn range if entity @e[tag=kaiju]",
+              f"{is_}4 {idle}if block {fire} lever[powered=true] if score #kn range matches ..2 run scoreboard players set #kai range 1",
+              f"{is_}4 unless score #kai range matches 1 run setblock {fire} lever[face=floor,facing=north]",
+              f"{kai}1.. run scoreboard players add #kai range 1",
+              f"{kai}2 run {roar}entity.warden.emerge master @s ~ ~ ~ 1 0.6",
+              f"{kai}2..60 run particle sculk_soul {mid} 3 1 3 0.08 12 force",
+              f"{kai}2..60 run particle soul_fire_flame {mid} 2 2 2 0.1 30 force",
+              f"{kai}2..60 run particle large_smoke {mid} 4 1 4 0.05 20 force",
+              f"{kai}30..60 run particle dust{{color:[0.6,0.1,0.9],scale:4}} {mid} 4 6 4 0 40 force",
+              f"{kai}25 run summon lightning_bolt {bx-12} {by+1} {bz-9}", f"{kai}40 run summon lightning_bolt {bx+3} {by+1} {bz-14}",
+              f"{kai}52 run summon lightning_bolt {bx-9} {by+1} {bz+11}",
+              f"{kai}60 store result score #k range run random value 1..{len(KAIJU)}",
+              f"{kai}60 run particle explosion_emitter {mid} 5 4 5 0 12 force",
+              f"{kai}60 run {roar}entity.ender_dragon.growl master @s ~ ~ ~ 1 0.5",
+              f"{kai}60 run {roar}entity.generic.explode master @s ~ ~ ~ 1 0.5",
+              f'{kai}60 positioned {bx} {by} {bz} run title @a[distance=..200] title {{text:"KAIJU",color:"dark_red"}}']
+    chain += [f"execute if score #k range matches {n + 1} run summon {mob} {mid} {{Tags:[kaiju,specimen,newk],PersistenceRequired:1b{more}}}"
+              for n, (mob, more) in enumerate(KAIJU)]
+    chain += ["scoreboard players set #k range 0", new + "minecraft:scale base set 16", new + "minecraft:max_health modifier add k:h 15 add_multiplied_total",
+              new + "minecraft:attack_damage modifier add k:a 15 add_multiplied_total", new + "minecraft:movement_speed modifier add k:s 1 add_multiplied_total",
+              new + "minecraft:follow_range base set 128", new + "minecraft:knockback_resistance base set 1", new + "minecraft:step_height base set 6",
+              "effect give @e[tag=newk] fire_resistance infinite 0 true",  # daylight, magma and soul fire are not to be what kills it
+              "execute as @e[tag=newk] store result entity @s Health float 1 run attribute @s minecraft:max_health get",
+              "tag @e[tag=newk] remove newk",
+              f"{kai}80.. run scoreboard players set #kai range 0",
+              # one that strays too far is brought back; the lever off takes them all away
+              f"execute positioned {bx} {by} {bz} as @e[tag=kaiju,distance=160..] run tp @s {mid}",
+              # armed and waiting: souls rising from the middle, and a heartbeat
+              f"{is_}4 run particle sculk_soul {mid} 2 0.2 2 0.03 2 force",
+              f"{is_}4 run particle dust{{color:[0.6,0.1,0.9],scale:3}} {mid} 2 0.5 2 0 4 force",
+              f"{is_}4 run scoreboard players add #kb range 1",
+              f"{is_}4 if score #kb range matches 40.. run {roar}entity.warden.heartbeat master @s ~ ~ ~ 1 0.6",
+              "execute if score #kb range matches 40.. run scoreboard players set #kb range 0"]
+    away4 = f"{is_}4 {idle}unless block {s[3]} lever[powered=true] run "
+    chain += [away4 + "execute as @e[tag=kaiju] at @s run tp @s ~ -300 ~", away4 + "kill @e[tag=kaiju]", away4 + "scoreboard players set #armed range 0"]
     c.append("scoreboard objectives add range dummy")
-    c.extend(f"scoreboard players set #{n} range 0" for n in ("armed", "fly", "vol", "setup", "busy", "orb", "snap", "rest"))
+    c.extend(f"scoreboard players set #{n} range 0" for n in ("armed", "fly", "vol", "setup", "busy", "orb", "snap", "rest", "kai", "kb", "kn"))
     c.extend(f"scoreboard players set #c{n} range {n}" for n in (20, 80))
     width = 12
     rows = -(-len(chain) // width)
@@ -465,7 +572,7 @@ def machine():
     c.append("gamerule command_block_output false")
 
 
-PARTS = [bunker, pad, volcano, floor, machine]
+PARTS = [bunker, pad, volcano, breach, floor, machine]
 
 if __name__ == "__main__":
     kit.build(PARTS, c, timeout=1500, load=[f"{ZONE[0]} {ZONE[2]} {ZONE[3]} {Z+12}"])  # kept loaded while building, so it works from anywhere

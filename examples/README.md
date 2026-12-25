@@ -139,10 +139,18 @@ at 355 67 452. Kept loaded while building: 278 371 463 541.
 The bunker's middle 184 -438 (ground block y 70), its control room below; the launch pad at
 184 72 -482; the volcano at 215 -492 (foot y 70, rim y 86) with a village south of it. The
 volcano's box, 196 60 -516 .. 246 91 -452, is copied 120 blocks down and put back each time it is
-armed. Parts: bunker, pad, volcano, floor, machine. Objective `range` (`#armed`, `#fly`, `#vol`, `#setup`,
+armed. Parts: bunker, pad, volcano, breach, floor, machine. Objective `range` (`#armed`, `#fly`, `#vol`, `#setup`,
 `#busy`, `#orb`, `#snap`, `#rest`, `#tnt`, `#m`, `#n`, `#c20`, `#c80`, and the score of each volcano bomb). Tags: `rocket`,
 `rocket_<piece>` (one per display entity), `stage`, `capsule`, `rocket_seat`, `rider` (the pilot),
 `bomb`, `new`, `south`, `hit`, `drop`.
+The Kaiju (setup 4) comes from the crater at 146 70 -486 (`BREACH`): a floor 24 across cut into
+the hill, in a ring of fangs open towards the bunker. FIRE picks one of `KAIJU` at random and,
+three seconds of rumbling later, summons it at scale 16, with sixteen times its health and attack,
+twice its speed, and fire resistance; three at most. One more than 160 blocks from the crater is
+brought back; the lever off removes them. Scores `#kai` (the count through a summoning), `#k`
+(which mob), `#kn` (how many live), `#kb`; tags `kaiju`, `newk`, and `specimen`, which the
+Control Room's mob guard spares. The crater is inside the orbital cannon's zone, so it is bombed
+and put back with the rest.
 The orbital cannon (setup 3) bombs `ZONE`, 124 51 -576 .. 246 110 -456: all the ground beyond the
 bunker, pad and volcano included. Arming it copies the zone 78 blocks down (two layers a tick, 30
 ticks); each pull of FIRE queues forty TNT, dropped from y 200 at random; switching its lever off,
